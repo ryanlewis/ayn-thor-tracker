@@ -1,5 +1,5 @@
 {
-"updated": "2026-12-08T19:24:18.368Z",
+"updated": "2026-12-09T07:29:57.680Z",
 "drops": [
   {"date":"2026-06-15","sku":"Black Base","from":2133,"to":2195},
   {"date":"2026-06-15","sku":"Black Max","from":2125,"to":2202},
@@ -263,6 +263,19 @@
   {"date":"2026-11-23","sku":"Black Base","from":3316,"to":3376},
   {"date":"2026-11-23","sku":"Black Lite","from":3297,"to":3397},
   {"date":"2026-11-23","sku":"Clear Purple Max 512","from":3157,"to":3198},
-  {"date":"2026-11-23","sku":"Rainbow Max 512","from":3181,"to":3264}
+  {"date":"2026-11-23","sku":"Rainbow Max 512","from":3181,"to":3264},
+  {"date":"2026-12-01","sku":"Clear Purple Max","from":3140,"to":3365},
+  {"date":"2026-12-01","sku":"Clear Purple Pro","from":3198,"to":3425},
+  {"date":"2026-12-01","sku":"Rainbow Max","from":3168,"to":3271},
+  {"date":"2026-12-02","sku":"Rainbow Max 512","from":3264,"to":3336},
+  {"date":"2026-12-02","sku":"White Pro","from":3163,"to":3458},
+  {"date":"2026-12-03","sku":"Black Max 512","from":3081,"to":3208},
+  {"date":"2026-12-03","sku":"Black Pro","from":3352,"to":3410},
+  {"date":"2026-12-03","sku":"Clear Purple Max 512","from":3198,"to":3284},
+  {"date":"2026-12-03","sku":"Rainbow Max","from":3271,"to":3340},
+  {"date":"2026-12-04","sku":"Black Max","from":3195,"to":3284},
+  {"date":"2026-12-04","sku":"Clear Purple Max 512","from":3284,"to":3417},
+  {"date":"2026-12-04","sku":"Clear Purple Pro","from":3425,"to":3469},
+  {"date":"2026-12-04","sku":"Rainbow Pro","from":3173,"to":3445}
 ]
 }
