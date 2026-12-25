@@ -66,7 +66,12 @@ function setup(t) {
     const found = process.env.PATH.split(delimiter).map((p) => join(p, tool)).find(existsSync);
     symlinkSync(found, join(bin, tool));
   }
-  symlinkSync(process.execPath, join(bin, 'node'));
+  // The clone has no tests, unless a merge adds one: no need to start the runner.
+  writeFileSync(join(bin, 'node'), `#!/bin/bash
+[ "$*" = --test ] && [ ! -e broken.test.mjs ] && exit 0
+exec "${process.execPath}" "$@"
+`);
+  chmodSync(join(bin, 'node'), 0o755);
   // Each fake logs its call, whether it could see the alert key, and what was
   // on the remote at that moment.
   for (const tool of ['npm', 'npx', 'curl']) {
@@ -251,7 +256,8 @@ test('a bad row: good rows are committed and deployed, then the job fails, once'
   // The row was not on the list yet when the alert went out.
   assert.match(first.calls[2], /^curl .*https:\/\/notify\.rlew\.io\/v1\/notify \| key:seen \| data: \S+ fetch$/);
   assert.deepEqual(first.ran.map((s) => `${s.name}: ${s.outcome}`), [
-    'Fetch and merge: success', 'Commit if changed: success', 'Install: success', 'Deploy to Cloudflare: success',
+    'Fetch and merge: success', 'Commit if changed: success', 'Tests: success', 'Install: success',
+    'Deploy to Cloudflare: success',
     `${FAIL_STEP}: failure`, `${ALERT_STEP}: success`, `${LIST_STEP}: success`,
   ]);
   assert.deepEqual(JSON.parse(onRemote('scripts/refused-rows.json')), { [BAD_ROW]: 1 });
@@ -435,6 +441,27 @@ test('a push refused because of a merge is tried again on top of it', (t) => {
   runJob(pageWith(row('2026/1/5', BAD)), { before: { [LIST_STEP]: () => merge(...NEW_CODE) } });
   assert.deepEqual(JSON.parse(onRemote('scripts/refused-rows.json')), { [BAD_ROW]: 1 });
   assert.equal(onRemote('public/new.js'), 'new');
+});
+
+test('an update never deploys code whose tests fail', (t) => {
+  const breakIt = ['broken.test.mjs', () => 'throw new Error();\n'];
+  const page = pageWith(GOOD, row('2026/1/5', BAD));
+  // merged while the update runs, or before it
+  for (const early of [false, true]) {
+    const { runJob, merge, onRemote, onSite } = setup(t);
+    if (early) merge(...breakIt);
+    const r = runJob(page, { before: early ? {} : { 'Commit if changed': () => merge(...breakIt) } });
+    assert.equal(r.failedStep, 'Tests');
+    assert.throws(() => onSite('data.json')); // no deploy
+    assert.match(onRemote('public/data.json'), NEW_DATA);
+    assert.equal(r.alerts.length, 1);
+    assert.equal(r.alerts[0].title, 'ayn-thor-tracker update failed');
+    assert.match(r.alerts[0].message, /^The new data is saved in the repo, but the tests failed, so it was not deployed and the site still shows the old data\./);
+    assert.ok(r.alerts[0].message.includes(BAD_ROW));
+    merge('broken.test.mjs', () => '\n');
+    assert.equal(runJob(page).ok, true);
+    assert.match(onSite('data.json'), NEW_DATA);
+  }
 });
 
 test('a merge that conflicts with the new data wins, and an alert goes out', (t) => {

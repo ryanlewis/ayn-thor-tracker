@@ -24,7 +24,7 @@ jobs:
     environment: cloudflare
     # At this limit GitHub cancels the job and no alert goes out. A step at its
     # own limit fails, which does alert, so those must run out first.
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
@@ -50,6 +50,12 @@ jobs:
             bash scripts/push.sh
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+      # As in deploy.yml: a merge may be in by now whose tests have not run yet.
+      - name: Tests
+        id: tests
+        timeout-minutes: 3
+        if: steps.commit.outputs.changed == 'true'
+        run: node --test
       - name: Install
         id: install
         timeout-minutes: 5
@@ -84,6 +90,7 @@ jobs:
           HUBBUB_KEY: ${{ secrets.HUBBUB_ALERT_KEY }}
           FETCH: ${{ steps.fetch.outcome }}
           COMMIT: ${{ steps.commit.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
           INSTALL: ${{ steps.install.outcome }}
           DEPLOY: ${{ steps.deploy.outcome }}
         run: |
