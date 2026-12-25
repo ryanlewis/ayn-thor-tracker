@@ -78,7 +78,8 @@ function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
       const requests = [];
       await context.route('**', (route) => {
         const url = route.request().url();
-        requests.push(url);
+        // Without our own origin: its random port can hold any four digits.
+        requests.push(url.replace(origin, '') + (route.request().postData() ?? ''));
         if (url === `${origin}/data.json`) return route.fulfill({ json: { updated, drops: DROPS } });
         if (url.startsWith(`${origin}/`)) return route.continue();
         // The stylesheet's web font gets an empty answer. Anything else is
@@ -219,7 +220,7 @@ browse('privacy: a pasted full order number is cut to its block', async ({ page,
   assert.deepEqual(await storage(page), {
     'ayn-thor-tracker': '{"block":2761,"sku":"rainbow-pro"}',
   });
-  for (const url of requests) assert.doesNotMatch(url, /2761/);
+  for (const request of requests) assert.doesNotMatch(request, /2761/);
 });
 
 browse('form errors: each one in turn, and nothing is tracked', async ({ page, open }) => {
