@@ -92,8 +92,12 @@ test('90-day simulation: trims, pause, new SKU, climbing order numbers', () => {
     // --- our side: daily fetch of the trimmed page, real pipeline ---
     const windowStart = iso(t - PAGE_WINDOW * DAY);
     const visible = [...seed, ...simDrops].filter((d) => d.date >= windowStart);
-    const parsed = parseDrops(htmlToLines(pageHtml(visible)));
+    const { drops: parsed, rejected } = parseDrops(htmlToLines(pageHtml(visible)), {
+      now: t,
+      since: history[0].date,
+    });
     assert.ok(parsed.length > 0, `${date}: parsed something`);
+    assert.deepEqual(rejected, [], `${date}: nothing rejected`);
 
     const before = new Set(history.map(key));
     const { merged } = mergeDrops(history, parsed);

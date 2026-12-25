@@ -1,44 +1,94 @@
 // Parsing for AYN's shipment dashboard (https://www.ayntec.com/pages/shipment-dashboard).
 // The page body is a flat sequence of paragraphs: a bold date heading (YYYY/M/D,
-// not zero-padded) followed by entry lines like
+// zero-padded or not) followed by entry lines like
 //   "AYN Thor White Max（512）: 2580xx--2627xx"
 // Full-width punctuation, &nbsp; and duplicate lines appear inconsistently in
 // the wild, so everything is normalised to plain ASCII text before matching.
 
-const FULLWIDTH = new Map([
-  ['（', '('],
-  ['）', ')'],
-  ['：', ':'],
-  ['－', '-'],
-  ['　', ' '],
-]);
+const NAMED = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"' };
 
+// One pass, so "&amp;lt;" is the text "&lt;" and is not decoded again. A number
+// that is no character becomes U+FFFD, as in a browser.
 function decodeEntities(s) {
-  return s
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"');
+  return s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(nbsp|amp|lt|gt|quot));/gi, (_, dec, hex, name) => {
+    if (name) return NAMED[name.toLowerCase()];
+    const n = dec ? Number(dec) : parseInt(hex, 16);
+    return n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff) ? '\ufffd' : String.fromCodePoint(n);
+  });
 }
 
+// Tags that start a new line on the page. A raw newline does not: in HTML it
+// is only a space.
+const BLOCK_TAG_RE =
+  /<\/?(?:br|p|div|h[1-6]|ul|ol|li|dl|dt|dd|table|tr|section|article|header|footer|main|nav|form|hr|blockquote)\b[^<>]*>/gi;
+
+const HIDDEN_RE =
+  /<!--(?:-?>|[\s\S]*?(?:-->|$))|<(script|style|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;
+// A row, then a source line that starts with a date: there is no telling a
+// heading from a remark about the row without that line break. In a table there
+// is no telling at all, so not across cells.
+const NEXT_DAY_RE = /(?<=\dxx)(?:\s|<\/?(?!t[dh]\b)[a-z][^<>]*>)+(?=\d{4}[/.\-年])/gi;
+// Every row starts with "AYN", but the first one after a date stays with it.
+const NEXT_ROW_RE = / (?=AYN )(?<!^\W*\d{4}(?:(?!\bAYN\b).)*)/i;
+
 export function htmlToLines(html) {
-  let s = html
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<(?:br|\/p|\/div|\/h[1-6]|\/li|\/tr|\/section)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
-  s = decodeEntities(s);
-  s = s.replace(/[（）：－　]/g, (ch) => FULLWIDTH.get(ch));
-  return s
+  return html
+    .replace(HIDDEN_RE, ' ')
+    .replace(NEXT_DAY_RE, (gap) => (gap.includes('\n') ? '<br>' : gap))
+    .replace(/\s+/g, ' ')
+    .replace(BLOCK_TAG_RE, '\n')
+    .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
     .split('\n')
-    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .flatMap((l) =>
+      decodeEntities(l)
+        .replace(/\p{No}/gu, ' $& ') // "1²" must not become "12"
+        .normalize('NFKC') // full-width punctuation and digits
+        .replace(/\p{Cf}/gu, '') // zero-width characters
+        .replace(/\s+/g, ' ')
+        .trim()
+        .split(NEXT_ROW_RE),
+    )
     .filter(Boolean);
 }
 
-const DATE_RE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/;
-const ENTRY_RE = /^AYN Thor (.+?)\s*:\s*(\d{4})xx\s*-{1,2}\s*(\d{4})xx$/i;
+// A date heading: year, month, day with "/", ".", "-" or 年月日, then the rest.
+const HEADING_RE =
+  /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)[日号]?[^\p{L}\p{N}]*(.*)$/u;
+// The only words that may follow the date: any other may make it a sentence.
+const HEADING_WORDS_RE =
+  /^(?:(?:updated?|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?)[^\p{L}\p{N}]*)*$/iu;
+// Digits that are no date: order numbers, "3284xx" or "3284xx--3300", and the
+// 512 of a model name. Any digit left over may be one.
+const NO_DATE_RE = /\d{2,5}xx(?: *[-–—~]+ *\d{4})?|512/gi;
+const ROW_RE = /^AYN [^:/]+: *\d{4}xx *-{1,2} *\d{4}xx/i;
+// The name of another product may hold any number.
+const OTHER_NAME_RE = /^AYN (?!Thor)[a-z][^:]*/i;
+const mayHoldDate = (s) =>
+  /\p{N}/u.test((ROW_RE.test(s) ? s.replace(OTHER_NAME_RE, '') : s).replace(NO_DATE_RE, ''));
+const ENTRY_RE =
+  /^AYN Thor ((?:(?!\b(?:AYN|Thor)\b)[a-z ()[\]-]|512)+?) ?: *(\d{4})xx *-{1,2} *(\d{4})xx$/i;
+// A line that seems to give Thor order numbers: reported when it is not read.
+const THOR_ROW_RE = /^(?:(?!\b(?:AYN)?Thor\b).)*\b(?:AYN)?Thor\b.*?(?:: *\d|\d *x|\d{4} *-+ *\d{4})/i;
+
+const CHINA_OFFSET_MS = 8 * 3600 * 1000;
+const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+
+// What a line does to the current day: { date, rest } sets it, { problem } ends
+// it, null leaves it. We accept only the headings we know, and any other line
+// that may hold a date ends the day. A row refused for that can still be added
+// later, but a wrongly dated one stays.
+function readDay(line, { now, since }) {
+  if (!mayHoldDate(line)) return null;
+  const [, y, mo, d, rest] = HEADING_RE.exec(line.replace(/^[* ]+|[* ]+$/g, '')) ?? [];
+  if (!y || !(HEADING_WORDS_RE.test(rest) || (ROW_RE.test(rest) && !mayHoldDate(rest)))) {
+    return { problem: 'not a date heading we can read' };
+  }
+  const date = `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  if (isoDay(Date.UTC(y, mo - 1, d)) !== date) return { problem: 'impossible date' };
+  if (date > isoDay(now + CHINA_OFFSET_MS)) return { problem: 'date in the future' };
+  if (date < since) return { problem: `date before our history starts (${since})` };
+  return { date, rest };
+}
 
 // "White Max (512)" / "White Max(512)" -> "White Max 512"; unknown names pass
 // through untouched — new SKUs are data, not errors.
@@ -46,21 +96,29 @@ export function normaliseSku(raw) {
   return raw.replace(/\(\s*512\s*\)/, ' 512').replace(/\s+/g, ' ').trim();
 }
 
-export function parseDrops(lines) {
+// `now` (ms) and `since` (YYYY-MM-DD, the first stored date) bound the dates we
+// believe: merged drops are never removed, so a mistyped year would stay for
+// good. Thor rows we cannot read or date come back in `rejected`.
+export function parseDrops(lines, { now, since }) {
   const drops = [];
-  let date = null;
+  const rejected = [];
+  let date;
+  let undated = 'no date above it'; // why there is no date
   for (const line of lines) {
-    const d = DATE_RE.exec(line.replace(/[*]/g, '').trim());
-    if (d) {
-      date = `${d[1]}-${d[2].padStart(2, '0')}-${d[3].padStart(2, '0')}`;
-      continue;
+    const day = readDay(line, { now, since });
+    if (day) {
+      date = day.date;
+      undated = day.problem && `after "${line}", ${day.problem}`;
     }
-    const e = ENTRY_RE.exec(line);
+    const row = day?.rest ?? line;
+    const e = ENTRY_RE.exec(row);
     if (e && date) {
       drops.push({ date, sku: normaliseSku(e[1]), from: Number(e[2]), to: Number(e[3]) });
+    } else if (THOR_ROW_RE.test(row)) {
+      rejected.push({ line: row, reason: date || day ? 'unreadable row' : undated });
     }
   }
-  return drops;
+  return { drops, rejected };
 }
 
 // Union incoming drops into the stored history, deduped on the full tuple.
