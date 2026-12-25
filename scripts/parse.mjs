@@ -52,10 +52,11 @@ export function htmlToLines(html) {
 
 // A date heading: year, month, day with "/", ".", "-" or 年月日, then the rest.
 const HEADING_RE = /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)\s*日?\s*(.*)$/;
-// A row for a product on the page: a name with no number over three digits and
-// no second product in it, then one or two order numbers, well typed or not.
+// A row for a product on the page: a name, then one or two order numbers, well
+// typed or not. A Thor name may hold no number but 512, as "Dec 8" is no model:
+// add a new one here. Other names take up to three digits.
 const PRODUCT_ROW_RE =
-  /^AYN (?:Thor|Odin)(?:(?!\b(?:AYN|Thor)\b)[a-z ()[\]-]|(?<!\d)\d{1,3}(?!\d))*: *(?:\d{3,5}x*|\d+x+)(?:[ \-–—]+(?:\d{3,5}x*|\d+x+))?[ \-–—]*$/i;
+  /^AYN (?:Thor|Odin)(?:(?!\b(?:AYN|Thor)\b)[a-z ()[\]-]|(?<!\d)(?:512|(?<!^AYN Thor[^:]*)\d{1,3})(?!\d))*: *(?:\d{3,5}x*|\d+x+)(?:[ \-–—]+(?:\d{3,5}x*|\d+x+))?[ \-–—]*$/i;
 const ENTRY_RE = /^AYN Thor (.+?)\s*:\s*(\d{4})xx\s*-{1,2}\s*(\d{4})xx$/i;
 // A line that seems to give Thor order numbers: reported when it is not read.
 const THOR_ROW_RE = /\b(?:AYN)?Thor\b.*(?:: *\d|\d\s*x|\d{4} *-+ *\d{4})/i;

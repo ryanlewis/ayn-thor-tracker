@@ -133,6 +133,8 @@ test('any other line with a digit in it ends the day', () => {
     '2026/12/8 AYN Thor White Pro: 3284xx--3300 2026/12/9', 'AYN Thor 2026/12/8: 3284xx--3300xx',
     'AYN Thor shipping Dec 8: 3 models', 'AYN Thor shipping: 12/8', 'AYN Thor update: 20261208', 'AYN Odin shipping: 2026/12',
     'AYN Odin shipping: 2026-12', 'AYN Thor 2026 12 8: 3284xx--3300xx',
+    'AYN Thor Dec 8: 3284xx--3300xx', 'AYN Thor 12-8: 3284xx--3300xx', 'AYN Thor Max 1TB: 3284xx--3300xx',
+    'AYN Odin 12/8: 3284xx--3300xx', 'AYN Odin 2026 12 8: 3284xx--3300xx',
     'AYN Thor 12/8/2026: 3284xx--3300xx', 'AYN Thor Dec 8, 2026: 3284xx--3300xx', 'AYN Thor 12月8日: 3284xx--3300xx',
     'AYN Thor Black Max: 3284xx--3300xx 2026/12/9', '2026/12/1 AYN preorders are delayed',
     // characters that become digits, or hide some
