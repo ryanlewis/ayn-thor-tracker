@@ -428,7 +428,13 @@ const mark = (page) => page.evaluate(() => { window.marked = true; });
 const reloaded = (page) => page.evaluate(() => !window.marked);
 
 const good = { updated: hoursAgo(4), drops: DROPS };
-const withRow = (row) => ({ json: { ...good, drops: [...DROPS, row] } });
+const UNUSABLE_DROPS = [
+  null,
+  drop('2026-02-22', undefined, 3000, 3300),
+  drop('2026-13-01', 'Black Max', 3200, 3300), // a mistyped heading on AYN's page
+  drop('2026-02-22', 'Black Max', 'x', 3300),
+  drop('2026-02-22', 'Black Max', 3200, 'x'),
+];
 const BAD_DATA = {
   'a server error': { status: 500, json: good },
   'a page that is not JSON': { body: '<!doctype html>' },
@@ -438,11 +444,7 @@ const BAD_DATA = {
   'no drops': { json: { updated: good.updated } },
   'an empty list of drops': { json: { ...good, drops: [] } },
   'drops that are not a list': { json: { ...good, drops: { 0: DROPS[0] } } },
-  'a drop that is null': withRow(null),
-  'a drop with no model': withRow(drop('2026-02-21', undefined, 3000, 3010)),
-  'a drop with no usable date': withRow(drop('soon', 'Black Max', 3000, 3010)),
-  'a drop whose start is not a number': withRow(drop('2026-02-21', 'Black Max', 'x', 3010)),
-  'a drop whose end is not a number': withRow(drop('2026-02-21', 'Black Max', 3000, null)),
+  'only drops that cannot be used': { json: { ...good, drops: UNUSABLE_DROPS } },
 };
 const failures = Object.entries(BAD_DATA).map(([name, response]) => [name, (route) => route.fulfill(response)]);
 failures.push(['no connection', (route) => route.abort()]);
@@ -464,27 +466,50 @@ for (const [name, answer] of failures) {
   }, { answer, ignore: /Failed to load resource/ });
 }
 
-let release;
-const held = new Promise((resolve) => { release = resolve; });
-browse('before the data arrives: the order number is trimmed and Track does not reload', async ({ page, open }) => {
-  const asked = page.waitForRequest('**/data.json');
-  const opened = open();
-  await asked;
-  await page.focus('#order-input');
-  await page.keyboard.insertText('OD2761058');
-  assert.equal(await page.inputValue('#order-input'), '2761');
-  await mark(page);
-  await track(page);
-  release();
-  await opened;
-  assert.equal(await reloaded(page), false);
-  assert.equal(await page.inputValue('#order-input'), '2761');
+browse('drops that cannot be used are left out, and the rest still show', async ({ page, open }) => {
+  await open('?block=3230&sku=black-max');
+  assert.deepEqual(await eta(page), OUTCOMES['estimate, ahead of the pack'][2]);
+  assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
+  assert.equal(await page.locator('#log-wrap tr').count(), 7);
+  assert.equal(await visible(page, '#stale'), false);
+}, { answer: (route) => route.fulfill({ json: { ...good, drops: [...DROPS, ...UNUSABLE_DROPS] } }) });
+
+// Types an order and presses Track while data.json is still on its way.
+function browseEarly(name, stored, fn) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  browse(`before the data arrives: ${name}`, async ({ page, open }) => {
+    await page.addInitScript((order) => {
+      if (order) localStorage.setItem('ayn-thor-tracker', order);
+    }, stored);
+    const asked = page.waitForRequest('**/data.json');
+    const opened = open();
+    await asked;
+    await page.focus('#order-input');
+    await page.keyboard.insertText('OD3030058');
+    assert.equal(await page.inputValue('#order-input'), '3030');
+    await mark(page);
+    await track(page);
+    release();
+    await opened;
+    assert.equal(await reloaded(page), false);
+    assert.equal(await page.inputValue('#order-input'), '3030');
+    await fn(page);
+  }, {
+    answer: async (route) => {
+      await held;
+      await route.fulfill({ json: good });
+    },
+  });
+}
+browseEarly('Track asks for the model once there is one to choose', null, async (page) => {
+  assert.equal(await visible(page, '#form-error'), true);
+  assert.equal(await text(page, '#form-error'), 'choose your model');
   assert.equal(query(page), '');
-}, {
-  answer: async (route) => {
-    await held;
-    await route.fulfill({ json: good });
-  },
+});
+browseEarly('Track uses the new number with the stored model', '{"block":2761,"sku":"rainbow-pro"}', async (page) => {
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  assert.equal(query(page), '?block=3030&sku=rainbow-pro');
 });
 
 browse('an order number typed before app.js runs is trimmed too', async ({ page, open }) => {

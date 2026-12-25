@@ -233,22 +233,28 @@ function trimOrder() {
 }
 orderInput.addEventListener('input', trimOrder);
 trimOrder(); // whatever was typed before this script ran
-$('#order-form').addEventListener('submit', (e) => e.preventDefault());
+// Track pressed too early is kept, and answered once the data settles.
+let trackPressed = false;
+$('#order-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  trackPressed = true;
+});
 
 // ---------- data ----------
 
 const usableDrop = (d) => typeof d?.sku === 'string' && Number.isFinite(Date.parse(d.date))
   && Number.isInteger(d.from) && Number.isInteger(d.to);
 
-// The contents of data.json, or null. One bad drop spoils the lot: leaving it
-// out could move an estimate without anyone knowing.
+// The contents of data.json, or null if there is nothing to show. A drop that
+// cannot be used is left out, as the parser leaves out a line it cannot read.
 async function loadData() {
   try {
     const res = await fetch('data.json', { cache: 'no-store' });
-    const json = await res.json();
-    const usable = res.ok && Number.isFinite(Date.parse(json.updated))
-      && json.drops.length > 0 && json.drops.every(usableDrop);
-    return usable ? json : null;
+    const { updated, drops } = await res.json();
+    const usable = drops.filter(usableDrop);
+    return res.ok && Number.isFinite(Date.parse(updated)) && usable.length > 0
+      ? { updated, drops: usable }
+      : null;
   } catch {
     return null;
   }
@@ -326,13 +332,13 @@ function renderAll() {
   else $('#spark-section').hidden = true;
 }
 
-if (sel) orderInput.value = String(sel.block);
+if (sel && !orderInput.value) orderInput.value = String(sel.block);
 buildChips();
 if (loaded) renderMeta(data);
 else showBanner(NO_DATA);
 renderAll();
 
-$('#order-form').addEventListener('submit', () => {
+function track() {
   const err = $('#form-error');
   err.hidden = true;
   const fail = (msg) => {
@@ -351,4 +357,6 @@ $('#order-form').addEventListener('submit', () => {
   sel = { block, sku: needsColor ? `${pick.color} ${pick.model}` : pick.model };
   writeState(sel);
   renderAll();
-});
+}
+$('#order-form').addEventListener('submit', track);
+if (trackPressed) track();
