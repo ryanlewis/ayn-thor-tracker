@@ -65,8 +65,9 @@ after(async () => {
 });
 
 // One test in a fresh browser profile. `open(query)` loads the page and waits
-// for app.js to finish. Any page or console error fails the test.
-function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
+// for app.js to finish. Any page or console error fails the test, unless it
+// matches `ignore`.
+function browse(name, fn, { updated = hoursAgo(4), drops = DROPS, ignore, ...contextOptions } = {}) {
   test(name, async () => {
     const context = await browser.newContext({
       timezoneId: 'Pacific/Kiritimati', // UTC+14: a date formatted in local time shows up
@@ -80,7 +81,7 @@ function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
         const url = route.request().url();
         // Without our own origin: its random port can hold any four digits.
         requests.push(url.replace(origin, '') + (route.request().postData() ?? ''));
-        if (url === `${origin}/data.json`) return route.fulfill({ json: { updated, drops: DROPS } });
+        if (url === `${origin}/data.json`) return route.fulfill({ json: { updated, drops } });
         if (url.startsWith(`${origin}/`)) return route.continue();
         // The stylesheet's web font gets an empty answer. Anything else is
         // refused, and the console error that causes fails the test.
@@ -96,7 +97,7 @@ function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
         await page.locator('#meta-line:not(:empty)').waitFor();
       };
       await fn({ page, open, requests });
-      assert.deepEqual(errors, []);
+      assert.deepEqual(errors.filter((e) => !ignore?.test(e)), []);
     } finally {
       await context.close();
     }
@@ -380,4 +381,74 @@ browse('theme: follows the browser until the button is used, then is remembered'
   assert.deepEqual(await theme(page), { ...LIGHT, stored: 'light' });
   await page.click('#theme-toggle');
   assert.deepEqual(await theme(page), { ...DARK, stored: 'dark' });
+});
+
+// ---------- AYN's text is data, never markup ----------
+
+// Every element that the page's own code never makes, and every inline
+// handler, plus whether a hostile value managed to run.
+const injected = (page) => page.evaluate(() => ({
+  ran: window.ran,
+  markup: [...document.querySelectorAll('body *')]
+    .filter((el) => el.matches('img, b[id]') || [...el.attributes].some((a) => /^on/i.test(a.name)))
+    .map((el) => el.outerHTML),
+}));
+const CLEAN = { ran: undefined, markup: [] };
+
+const HOSTILE_NAMES = [
+  'Foo" onclick="ran=1" a="',
+  "Foo' onclick='ran=1' a='",
+  '<img src=x onerror=ran=1>',
+  '&quot; onclick=&quot;ran=1',
+  'Black 7" & 6\' <b id=x>Max</b>', // a known colour, so only the model is odd
+];
+for (const sku of HOSTILE_NAMES) {
+  const name = sku.toLowerCase();
+  browse(`hostile model name reads as plain text: ${sku}`, async ({ page, open }) => {
+    await open();
+    await page.fill('#order-input', '3115');
+    await page.locator('[role=radio]', { hasText: name.replace('black ', '') }).click();
+    if (name.startsWith('black ')) await chip(page, 'black').click();
+    await track(page);
+
+    assert.ok((await chartText(page)).includes(`${name} *`));
+    assert.ok((await page.locator('#log-wrap td').allTextContents()).includes(`${name} *`));
+    assert.equal(await page.getAttribute('#spark-wrap svg', 'aria-label'), `${sku} frontier over time`);
+    assert.equal(await text(page, '#spark-title'), `${name} over time`);
+    const estimate = await eta(page);
+    assert.equal(estimate.detail[0], `${name} frontier: 3015xx · you: 3115xx · 100 blocks to go`);
+    await page.click('#spark-wrap svg');
+    assert.deepEqual(await injected(page), CLEAN);
+
+    await page.reload(); // the name also makes the round trip through the URL
+    await page.locator('#meta-line:not(:empty)').waitFor();
+    assert.deepEqual(await eta(page), estimate);
+    assert.deepEqual(await injected(page), CLEAN);
+  }, { drops: [...DROPS, drop('2026-02-19', sku, 2990, 2995), drop('2026-02-21', sku, 2995, 3015)] });
+}
+
+const IMG = '<img src=x onerror=ran=1>';
+// Chrome's date parser skips text in brackets, so these are valid dates too.
+const hostileDate = (date) => `${date} (${IMG})`;
+
+browse('hostile dates read as plain text', async ({ page, open }) => {
+  await open('?block=3115&sku=foo');
+  assert.deepEqual(
+    await page.locator('#spark-wrap text').allTextContents(),
+    ['3015', hostileDate('2026-02-19'), hostileDate('2026-02-21')],
+  );
+  assert.equal(await page.locator('.log__date').first().textContent(), hostileDate('2026-02-21'));
+  assert.ok((await text(page, '#meta-line')).startsWith(`last drop: ${hostileDate('2026-02-21')}`));
+  assert.deepEqual(await injected(page), CLEAN);
+}, {
+  drops: [...DROPS, drop(hostileDate('2026-02-19'), 'Foo', 2990, 2995), drop(hostileDate('2026-02-21'), 'Foo', 2995, 3015)],
+});
+
+browse('hostile order numbers read as plain text', async ({ page, open }) => {
+  await open();
+  assert.equal(await page.locator('.log__range').first().textContent(), `${IMG}xx → ${IMG}xx`);
+  assert.deepEqual(await injected(page), CLEAN);
+}, {
+  drops: [...DROPS, drop('2026-02-22', 'Foo', IMG, IMG)],
+  ignore: /NaN/, // a frontier that is not a number cannot be drawn
 });
