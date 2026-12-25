@@ -44,6 +44,15 @@ export function activeDays(dates, from, to) {
   return sum;
 }
 
+// The date of the last drop for any model, if the whole line was then quiet for
+// longer than GAP_DAYS, and otherwise null. Counted up to when the data was
+// fetched: if our updater is stuck, that says nothing about AYN.
+export function quietSince(drops, updated) {
+  const dates = allDates(drops);
+  const last = dates[dates.length - 1];
+  return Math.floor(daysBetween(last, updated)) > GAP_DAYS ? last : null;
+}
+
 export function computeEta(drops, sku, block, now = Date.now()) {
   const series = seriesFor(drops, sku);
   if (!series.length) return { kind: 'no-data' };
