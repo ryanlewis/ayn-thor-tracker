@@ -18,19 +18,24 @@ const GOOD = '<p>2026/12/8</p><p>AYN Thor Black Max: 3284xx--3300xx</p>';
 const BAD = '<p>2026/1/5</p><p>AYN Thor Black Max: 3300xx--3310xx</p>';
 
 // Run one update against a page body or a fetch stub.
-async function run(t, page, { data = serialiseData('2026-12-24T07:23:00.000Z', STORED), ...opts } = {}) {
+async function run(t, page, { data = serialiseData('2026-12-24T07:23:00.000Z', STORED), seen = '[]\n', ...opts } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'thor-'));
   t.after(() => rmSync(dir, { recursive: true }));
   const dataPath = join(dir, 'data.json');
   writeFileSync(dataPath, data);
+  const refusedPath = join(dir, 'refused-rows.json');
+  writeFileSync(refusedPath, seen);
   const out = [];
   const err = [];
   const log = t.mock.method(console, 'log', (s) => out.push(s));
   const error = t.mock.method(console, 'error', (s) => err.push(s));
   try {
     const fetchPage = typeof page === 'string' ? async () => new Response(page) : page;
-    const code = await update({ fetchPage, dataPath, now: NOW, ...opts });
-    return { code, out, err, before: data, after: readFileSync(dataPath, 'utf8') };
+    const code = await update({ fetchPage, dataPath, refusedPath, now: NOW, ...opts });
+    const list = readFileSync(refusedPath, 'utf8');
+    // The list of refused rows changes only along with the data.
+    if (code !== 0) assert.equal(list, seen);
+    return { code, out, err, list, before: data, after: readFileSync(dataPath, 'utf8') };
   } catch (thrown) {
     return { thrown, before: data, after: readFileSync(dataPath, 'utf8') };
   } finally {
@@ -53,6 +58,18 @@ test('good rows are merged and written, bad ones only warned about', async (t) =
       { date: '2026-12-08', sku: 'Black Max', from: 3284, to: 3300 },
     ]),
   );
+});
+
+test('the list holds the refused rows now on the page, each once, and heals itself', async (t) => {
+  const line = 'AYN Thor Black Max: 3300xx--3310xx';
+  const list = `[\n  "${line}"\n]\n`;
+  assert.equal((await run(t, GOOD, { seen: list })).list, '[]\n');
+  assert.equal((await run(t, BAD + BAD + GOOD)).list, list);
+  for (const seen of ['', '{"a":', '5']) {
+    const r = await run(t, BAD + GOOD, { seen });
+    assert.equal(r.code, 0);
+    assert.equal(r.list, list);
+  }
 });
 
 test('no good rows: exit 2, warnings printed, data.json untouched', async (t) => {
@@ -133,7 +150,9 @@ test('run as a script, the exit code reaches the shell', () => {
   const stub = 'data:text/javascript,globalThis.fetch=async()=>{throw new Error("stubbed")}';
   const script = new URL('../scripts/fetch.mjs', import.meta.url).pathname;
   assert.throws(
-    () => execFileSync(process.execPath, ['--import', stub, script], { encoding: 'utf8', stdio: 'pipe' }),
+    () => execFileSync(process.execPath, ['--import', stub, script], {
+      encoding: 'utf8', stdio: 'pipe', env: { ...process.env, RUNNER_TEMP: '' },
+    }),
     (e) => e.status === 1 && e.stderr === 'fetch failed: stubbed\n',
   );
 });

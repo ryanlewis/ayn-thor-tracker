@@ -1,6 +1,7 @@
 # Scheduled fetch of AYN's shipment dashboard. Merges new drops into
 # public/data.json, commits, and deploys. The data commit uses GITHUB_TOKEN,
 # which does NOT trigger other workflows — so this workflow deploys itself.
+# A Thor row we cannot use fails the job once, after the good rows are live.
 name: update data
 
 on:
@@ -23,37 +24,57 @@ jobs:
         with:
           node-version: 26.15.1
       - name: Fetch and merge
+        id: fetch
         run: node scripts/fetch.mjs
       - name: Commit if changed
         id: commit
         run: |
-          if ! git diff --quiet public/data.json; then
+          if ! git diff --quiet public/data.json scripts/refused-rows.json; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add public/data.json
+            git add public/data.json scripts/refused-rows.json
             git commit -m "data: $(date -u +%F) fetch"
             git push
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install
+        id: install
         if: steps.commit.outputs.changed == 'true'
         run: npm ci --ignore-scripts
       # The token is step-scoped so fetch/commit/install never see it. Gate on
       # the paired account-id var: the secrets context isn't allowed in step `if`.
       - name: Deploy to Cloudflare
+        id: deploy
         if: steps.commit.outputs.changed == 'true' && vars.CLOUDFLARE_ACCOUNT_ID != ''
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: npx cf deploy
+      # Must stay after the deploy: a bad row never holds back the good ones.
+      # fetch.mjs leaves a report only when a refused row is new.
+      - name: Fail on a new bad row in AYN's data
+        run: |
+          if [ -e "$RUNNER_TEMP/update-report.json" ]; then
+            echo "::error::AYN's dashboard has a new row we cannot use. Good rows were published. See the warnings on the fetch step."
+            exit 1
+          fi
+      # The row text comes from AYN's page: it reaches curl in a file, never
+      # through the shell. If alert.mjs cannot run, a fixed text goes out.
       - name: Alert hubbub on failure
         if: failure()
         env:
           HUBBUB_KEY: ${{ secrets.HUBBUB_ALERT_KEY }}
+          FETCH: ${{ steps.fetch.outcome }}
+          COMMIT: ${{ steps.commit.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          DEPLOY: ${{ steps.deploy.outcome }}
         run: |
           [ -n "$HUBBUB_KEY" ] || exit 0
-          curl -fsS -m 10 \
+          alert="$RUNNER_TEMP/alert.json"
+          node scripts/alert.mjs > "$alert" ||
+            echo '{"title":"ayn-thor-tracker update failed","message":"The job failed and could not say why. https://github.com/ryanlewis/ayn-thor-tracker/actions","priority":"high"}' > "$alert"
+          curl -fsS -m 10 --retry 3 \
             -H "Authorization: Bearer $HUBBUB_KEY" \
             -H "Content-Type: application/json" \
-            -d '{"title":"ayn-thor-tracker update failed","message":"Scheduled fetch/parse of AYN'"'"'s shipment dashboard failed (zero drops or fetch error). https://github.com/ryanlewis/ayn-thor-tracker/actions","priority":"high"}' \
+            --data-binary "@$alert" \
             https://notify.rlew.io/v1/notify || true
