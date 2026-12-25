@@ -187,9 +187,13 @@ function showBanner(msg) {
 }
 
 // Has a screen reader say something. The element is on the page from the start:
-// text that arrives together with its live region is often not spoken.
+// text that arrives together with its live region is often not spoken. Messages
+// from one go are said together, as a second would cut off the first.
+let saying = [];
 function announce(msg) {
-  $('#announce').textContent = msg;
+  saying.push(msg);
+  $('#announce').textContent = saying.join('\n');
+  setTimeout(() => { saying = []; });
 }
 
 // ---------- state + form ----------
@@ -329,10 +333,15 @@ function addChip(name, value, content, onPick) {
   radio.type = 'radio';
   radio.name = name;
   radio.value = value;
-  radio.addEventListener('change', () => {
+  const choose = () => {
     onPick();
     updateChips();
-  });
+  };
+  radio.addEventListener('change', choose);
+  // Choosing the same model again drops the colour of one that is sold plain as
+  // well, but a radio that is already on sends no `change`, nor a click for Space.
+  radio.addEventListener('click', choose);
+  radio.addEventListener('keydown', (e) => { if (e.key === ' ' && radio.checked) choose(); });
   const face = document.createElement('span');
   face.className = 'chip__face';
   face.append(...content);
@@ -386,7 +395,7 @@ function findProblem() {
 }
 
 let problem = null;
-function showProblem(next) {
+function showProblem(next, moveFocus = false) {
   if (problem?.field) {
     problem.field.removeAttribute('aria-invalid');
     problem.field.setAttribute('aria-describedby', problem.note);
@@ -398,7 +407,7 @@ function showProblem(next) {
     next.note = next.field.getAttribute('aria-describedby') ?? '';
     next.field.setAttribute('aria-invalid', 'true');
     next.field.setAttribute('aria-describedby', `form-error ${next.note}`);
-    (next.field.querySelector('input:enabled') ?? next.field).focus();
+    if (moveFocus) (next.field.querySelector('input:enabled') ?? next.field).focus();
   }
 }
 
@@ -409,8 +418,8 @@ for (const type of ['input', 'change']) {
   });
 }
 
-function track() {
-  showProblem(findProblem());
+function track(moveFocus) {
+  showProblem(findProblem(), moveFocus);
   if (problem) return;
   sel = { block: Number(orderDigits()), sku: pick.color ? `${pick.color} ${pick.model}` : pick.model };
   writeState(sel);
@@ -418,5 +427,7 @@ function track() {
   announce(['#eta-headline', '#eta-detail', '#eta-caveat'].map($).filter((el) => !el.hidden)
     .map((el) => el.innerText).join('\n'));
 }
-$('#order-form').addEventListener('submit', track);
-if (trackPressed) track();
+$('#order-form').addEventListener('submit', () => track(true));
+// An early press may be answered many seconds late: whoever has moved on from
+// Track, to type or to read, keeps their place.
+if (trackPressed) track([$('.btn-primary'), document.body].includes(document.activeElement));

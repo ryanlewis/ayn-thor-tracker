@@ -516,14 +516,16 @@ browse('drops that cannot be used are left out, and the rest still show', async 
   assert.equal(await visible(page, '#stale'), false);
 }, { drops: [...DROPS, ...UNUSABLE_DROPS] });
 
-// Types an order and presses Track while data.json is still on its way.
-function browseEarly(name, stored, fn) {
+// Types an order and presses Track while data.json is still on its way, then
+// does `meanwhile` before it arrives.
+function browseEarly(name, { stored = null, updated = good.updated, meanwhile = () => {} }, fn) {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   browse(`before the data arrives: ${name}`, async ({ page, open }) => {
     await page.addInitScript((order) => {
       if (order) localStorage.setItem('ayn-thor-tracker', order);
     }, stored);
+    await page.addInitScript(LISTEN);
     const asked = page.waitForRequest('**/data.json');
     const opened = open();
     await asked;
@@ -532,6 +534,7 @@ function browseEarly(name, stored, fn) {
     assert.equal(await page.inputValue('#order-input'), '3030');
     await mark(page);
     await track(page);
+    await meanwhile(page);
     release();
     await opened;
     assert.equal(await reloaded(page), false);
@@ -540,18 +543,37 @@ function browseEarly(name, stored, fn) {
   }, {
     answer: async (route) => {
       await held;
-      await route.fulfill({ json: good });
+      await route.fulfill({ json: { ...good, updated } });
     },
   });
 }
-browseEarly('Track asks for the model once there is one to choose', null, async (page) => {
+browseEarly('Track asks for the model once there is one to choose', {}, async (page) => {
   assert.equal(await visible(page, '#form-error'), true);
   assert.equal(await text(page, '#form-error'), 'choose your model');
+  assert.equal(await focused(page), 'lite 8+128gb');
   assert.equal(query(page), '');
 });
-browseEarly('Track uses the new number with the stored model', '{"block":2761,"sku":"rainbow-pro"}', async (page) => {
+for (const id of ['order-input', 'theme-toggle']) {
+  browseEarly(`a late error leaves the focus on ${id}`, { meanwhile: (page) => page.focus(`#${id}`) }, async (page) => {
+    assert.equal(await text(page, '#form-error'), 'choose your model');
+    assert.equal(await page.evaluate(() => document.activeElement.id), id);
+  });
+}
+browseEarly('an error after Track in a browser that does not focus buttons', {
+  meanwhile: (page) => page.evaluate(() => document.activeElement.blur()),
+}, async (page) => {
+  assert.equal(await focused(page), 'lite 8+128gb');
+});
+const STORED = '{"block":2761,"sku":"rainbow-pro"}';
+browseEarly('Track uses the new number with the stored model', { stored: STORED }, async (page) => {
   assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
   assert.equal(query(page), '?block=3030&sku=rainbow-pro');
+});
+
+browseEarly('old data is announced along with the estimate', { stored: STORED, updated: hoursAgo(100) }, async (page) => {
+  const spoken = await said(page);
+  assert.equal(spoken.length, 1);
+  assert.match(spoken[0], /^data last fetched 4d ago — .*\n~2026-03-09 8 days away\n/);
 });
 
 browse('an order number typed before app.js runs is trimmed too', async ({ page, open }) => {
@@ -620,6 +642,23 @@ for (const [name, row] of Object.entries(HOSTILE_ROWS)) {
     assert.equal(await page.locator('.log__range').first().textContent(), '3140xx → 3200xx');
     assert.deepEqual(await injected(page), CLEAN);
   }, { drops: [...DROPS, row] });
+}
+
+for (const [how, again] of Object.entries({
+  click: (page) => chip(page, 'jade pro').click(),
+  Space: (page) => page.locator('#model-chips input:checked').press('Space'),
+})) {
+  browse(`a model sold plain and in a colour: ${how} on it again drops the colour`, async ({ page, open }) => {
+    await open('?block=3115&sku=black-jade-pro');
+    assert.deepEqual(await checked(page), ['jade pro', 'black']);
+    await again(page);
+    assert.deepEqual(await checked(page), ['jade pro']);
+    await track(page);
+    assert.equal(query(page), '?block=3115&sku=jade-pro');
+    await chip(page, 'black').click();
+    await track(page);
+    assert.equal(query(page), '?block=3115&sku=black-jade-pro', 'and it can be chosen again');
+  }, { drops: [...LINKED, drop('2026-02-19', 'Black Jade Pro', 2990, 2995), drop('2026-02-21', 'Black Jade Pro', 2995, 3015)] });
 }
 
 // ---------- keyboard and screen reader ----------
