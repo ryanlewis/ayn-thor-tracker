@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 
 const ROWS_SHOWN = 3;
-const { FETCH, COMMIT, INSTALL, DEPLOY, RUNNER_TEMP } = process.env;
+const { FETCH, COMMIT, TESTS, INSTALL, DEPLOY, RUNNER_TEMP } = process.env;
 const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID } = process.env;
 
 // hubbub refuses a message over 4096 bytes, and a character can take four.
@@ -23,6 +23,8 @@ if (FETCH === 'failure') {
   problem = clip(report.problem ?? 'The fetch step crashed, so nothing was updated.', 200);
 } else if (COMMIT === 'failure') {
   problem = 'The new data could not be committed and pushed, so the site still shows the old data.';
+} else if (TESTS === 'failure') {
+  problem = 'The new data is saved in the repo, but the tests failed, so it was not deployed and the site still shows the old data.';
 } else if (INSTALL === 'failure' || DEPLOY === 'failure') {
   problem = 'The new data is saved in the repo, but it could not be deployed, so the site still shows the old data.';
 } else if (rows.length === 0) {

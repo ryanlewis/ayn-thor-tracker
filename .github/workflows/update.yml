@@ -12,41 +12,60 @@ on:
 permissions:
   contents: write
 
-concurrency: update
+# Shared with deploy.yml, so that the two never deploy at the same time. `max`:
+# all runs wait their turn. By default a new one cancels the one that waits.
+concurrency:
+  group: site
+  queue: max
 
 jobs:
   update:
     runs-on: ubuntu-latest
     environment: cloudflare
+    # At this limit GitHub cancels the job and no alert goes out. A step at its
+    # own limit fails, which does alert, so those must run out first.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
         with:
           ref: main # a re-run must not work from the commit it first ran on
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 3
         with:
           node-version: 26.15.1
       - name: Fetch and merge
         id: fetch
+        timeout-minutes: 3
         run: node scripts/fetch.mjs
       - name: Commit if changed
         id: commit
+        timeout-minutes: 3
         run: |
           if ! git diff --quiet public/data.json scripts/refused-rows.json; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add public/data.json scripts/refused-rows.json
             git commit -m "data: $(date -u +%F) fetch"
-            git push
+            bash scripts/push.sh
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+      # As in deploy.yml: a merge may be in by now whose tests have not run yet.
+      - name: Tests
+        id: tests
+        timeout-minutes: 3
+        if: steps.commit.outputs.changed == 'true'
+        run: node --test
       - name: Install
         id: install
+        timeout-minutes: 5
         if: steps.commit.outputs.changed == 'true'
         run: npm ci --ignore-scripts
       # The token is step-scoped so fetch/commit/install never see it. Gate on
       # the paired account-id var: the secrets context isn't allowed in step `if`.
       - name: Deploy to Cloudflare
         id: deploy
+        timeout-minutes: 5
         if: steps.commit.outputs.changed == 'true' && vars.CLOUDFLARE_ACCOUNT_ID != ''
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -71,6 +90,7 @@ jobs:
           HUBBUB_KEY: ${{ secrets.HUBBUB_ALERT_KEY }}
           FETCH: ${{ steps.fetch.outcome }}
           COMMIT: ${{ steps.commit.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
           INSTALL: ${{ steps.install.outcome }}
           DEPLOY: ${{ steps.deploy.outcome }}
         run: |
@@ -110,4 +130,4 @@ jobs:
           [ -e "$RUNNER_TEMP/refused-rows.new.json" ] || exit 0
           cp "$RUNNER_TEMP/refused-rows.new.json" scripts/refused-rows.json
           git commit -m "data: list bad rows alerted about" scripts/refused-rows.json
-          git push
+          bash scripts/push.sh
