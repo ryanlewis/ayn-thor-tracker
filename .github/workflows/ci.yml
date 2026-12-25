@@ -1,0 +1,31 @@
+# Runs every test on pull requests. No secrets, no environment, no deploy.
+name: tests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+      # Before the install, as in deploy.yml: these must need no package.
+      - name: Tests
+        run: node --test
+      - name: Install
+        run: npm ci --ignore-scripts
+      - name: Browser tests
+        run: npm run test:page
+        env:
+          BROWSER_CHANNEL: chrome # the runner's own, so nothing is downloaded
