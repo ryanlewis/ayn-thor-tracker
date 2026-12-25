@@ -43,8 +43,7 @@ test('good rows are merged and written, bad ones only warned about', async (t) =
   const r = await run(t, BAD + GOOD);
   assert.equal(r.code, 0);
   assert.deepEqual(r.out, [
-    '::warning::Not published, date before our history starts (2026-06-15): 2026/1/5',
-    '::warning::Not published, under date before our history starts (2026-06-15) "2026/1/5": AYN Thor Black Max: 3300xx--3310xx',
+    '::warning::Thor row not published, after "2026/1/5", date before our history starts (2026-06-15): AYN Thor Black Max: 3300xx--3310xx',
     'parsed 1 drops across 1 SKUs; 1 new',
   ]);
   assert.equal(
@@ -57,7 +56,7 @@ test('good rows are merged and written, bad ones only warned about', async (t) =
 });
 
 test('no good rows: exit 2, warnings printed, data.json untouched', async (t) => {
-  for (const [page, warnings] of [['<p>Sold out</p>', 0], ['', 0], [BAD, 2]]) {
+  for (const [page, warnings] of [['<p>Sold out</p>', 0], ['', 0], [BAD, 1]]) {
     const r = await run(t, page);
     assert.equal(r.code, 2);
     assert.equal(r.out.length, warnings);
@@ -118,10 +117,10 @@ test('text from the page cannot start a workflow command', async (t) => {
   assert.equal(warningLine('50%\r\n::error::x%0A'), '::warning::50%25%0D%0A::error::x%250A');
   assert.equal(warningLine('\u{1F600}'.repeat(400)), `::warning::${'\u{1F600}'.repeat(300)}`);
 
-  const r = await run(t, `${GOOD}<p>AYN Thor 1234&#10;::error::x&#13;%0A::set-env::${'y'.repeat(9999)}</p>`);
+  const r = await run(t, `${GOOD}<p>AYN Thor 1234xx&#10;::error::x&#13;%0A::set-env::${'y'.repeat(9999)}</p>`);
   assert.equal(r.code, 0);
   assert.equal(r.out.length, 2);
-  assert.match(r.out[0], /^::warning::Not published, unreadable row: AYN Thor 1234 ::error::x %250A::set-env::y+$/);
+  assert.match(r.out[0], /^::warning::Thor row not published, unreadable row: AYN Thor 1234xx ::error::x %250A::set-env::y+$/);
   assert.ok(r.out[0].length < 400);
 });
 
