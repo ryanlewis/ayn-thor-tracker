@@ -64,7 +64,11 @@ before(async () => {
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+  browser = await chromium.launch({
+    channel: process.env.BROWSER_CHANNEL,
+    // A preconnect goes past the request routing in browse(), so names don't resolve.
+    args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+  });
 });
 
 after(async () => {
@@ -79,6 +83,7 @@ function browse(name, fn, {
   updated = hoursAgo(4),
   drops = DROPS,
   answer = (route) => route.fulfill({ json: { updated, drops } }),
+  font = (route) => route.fulfill({ contentType: 'text/css', body: '' }),
   ignore,
   ...contextOptions
 } = {}) {
@@ -97,9 +102,9 @@ function browse(name, fn, {
         requests.push(url.replace(origin, '') + (route.request().postData() ?? ''));
         if (url === `${origin}/data.json`) return answer(route);
         if (url.startsWith(`${origin}/`)) return route.continue();
-        // The stylesheet's web font gets an empty answer. Anything else is
-        // refused, and the console error that causes fails the test.
-        if (url.startsWith('https://fonts.googleapis.com/')) return route.fulfill({ contentType: 'text/css', body: '' });
+        // The web font gets an empty answer unless `font` says otherwise. Anything
+        // else is refused, and the console error that causes fails the test.
+        if (url.startsWith('https://fonts.googleapis.com/')) return font(route);
         return route.abort();
       });
       const page = await context.newPage();
@@ -109,6 +114,8 @@ function browse(name, fn, {
       const open = async (query = '') => {
         await page.goto(`${origin}/${query}`);
         await page.locator('#meta-line:not(:empty), #stale:not(:empty)').first().waitFor();
+        // What `font` answers is in use from here on.
+        await page.locator('link[media=all]').waitFor({ state: 'attached' });
       };
       await fn({ page, open, requests });
       assert.deepEqual(errors.filter((e) => !ignore?.test(e)), []);
@@ -612,7 +619,7 @@ for (const sku of HOSTILE_NAMES) {
     if (name.startsWith('black ')) await chip(page, 'black').click();
     await track(page);
 
-    assert.ok((await chartText(page)).includes(`${name} *`));
+    assert.ok((await chartText(page)).includes(`${name.slice(0, 7)}…${name.slice(-7)} *`)); // no room for more
     assert.ok((await page.locator('#log-wrap td').allTextContents()).includes(`${name} *`));
     assert.equal(await page.getAttribute('#spark-wrap svg', 'aria-label'), `${sku} frontier over time`);
     assert.equal(await text(page, '#spark-title'), `${name} over time`);
@@ -851,3 +858,153 @@ for (const colorScheme of ['light', 'dark']) {
     assert.deepEqual(await page.evaluate(lowContrast), []);
   }, { colorScheme, updated: hoursAgo(100) });
 }
+
+// ---------- small phones ----------
+
+const LONG_NAME = 'Limited Edition Forest Green Max 512';
+const LONG_NAMES = [
+  ...LINKED,
+  drop('2026-02-19', LONG_NAME, 2990, 2995),
+  drop('2026-02-21', LONG_NAME, 2995, 3015),
+  drop('2026-02-21', 'Superlongunbrokenmodelname', 2995, 3020),
+];
+const PHONES = [320, 390];
+const WIDTHS = [...PHONES, 1280];
+const atWidth = (page, width) => page.setViewportSize({ width, height: 800 });
+const chartSvg = (page) => page.locator('#chart-wrap svg');
+
+// Everything wrong with how the charts' text is laid out on the screen.
+const badChartText = () => {
+  const bad = [];
+  const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  for (const svg of document.querySelectorAll('#chart-wrap svg, #spark-wrap svg')) {
+    const box = svg.getBoundingClientRect();
+    const scale = svg.getScreenCTM().a;
+    const texts = [...svg.querySelectorAll('text')].map((el) => ({ el, text: el.textContent, box: el.getBoundingClientRect() }));
+    for (const { el, text, box: b } of texts) {
+      const size = parseFloat(getComputedStyle(el).fontSize) * scale;
+      if (size < 9.99) bad.push(`${text} is ${size.toFixed(1)}px`);
+      if (b.left < box.left || b.right > box.right || b.top < box.top - 1 || b.bottom > box.bottom) bad.push(`${text} is cut off`);
+      for (const line of svg.querySelectorAll('line[stroke-dasharray]')) {
+        if (hit(line.getBoundingClientRect(), b)) bad.push(`the line runs through ${text}`);
+      }
+    }
+    texts.forEach((a, i) => texts.slice(i + 1).forEach((b) => {
+      if (hit(a.box, b.box)) bad.push(`${a.text} overlaps ${b.text}`);
+    }));
+  }
+  return bad;
+};
+
+// Chrome on Linux rounds each letter of JetBrains Mono up to a whole pixel, 7 at
+// this size. That is as wide as it gets, so the fallback font is spaced to match.
+const wideFont = (route) => route.fulfill({ contentType: 'text/css', body: 'svg text { letter-spacing: 0.4px; }' });
+
+for (const width of WIDTHS) {
+  browse(`charts: readable at ${width} px, wherever the order is`, async ({ page, open }) => {
+    await atWidth(page, width);
+    let gaps = 0;
+    for (const block of [1000, 2965, 3030, 3215, 3225, 9999]) {
+      await open(`?block=${block}&sku=rainbow-max-512`); // the longest name there is today
+      assert.deepEqual(await page.evaluate(badChartText), [], `block ${block}`);
+      const lines = page.locator('#chart-wrap line[stroke-dasharray]');
+      assert.ok(await lines.count() > 0, 'the marker is there');
+      if (await lines.count() > 1) gaps += 1;
+    }
+    assert.ok(gaps > 0, 'at least one order had numbers in its way');
+    if (width < 1280) return;
+    assert.match(await chartSvg(page).getAttribute('viewBox'), /^0 0 460 /, 'a desktop keeps its drawing');
+    assert.equal((await chartSvg(page).boundingBox()).width, 608);
+  }, { drops: [...LINKED, drop('2026-02-17', 'Rainbow Max 512', 2990, 3000), drop('2026-02-21', 'Rainbow Max 512', 3000, 3010)], font: width < 1280 ? wideFont : undefined });
+
+  browse(`long model names fit at ${width} px`, async ({ page, open }) => {
+    await atWidth(page, width);
+    await open('?block=3115&sku=limited-edition-forest-green-max-512');
+    assert.deepEqual(await page.evaluate(badChartText), []);
+    assert.ok((await chartText(page)).includes('limited…max 512 *'), 'both ends of the name survive');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'no sideways scrolling');
+  }, { drops: LONG_NAMES });
+
+  browse(`header and latest drops at ${width} px`, async ({ page, open }) => {
+    await atWidth(page, width);
+    await open('?block=3030&sku=rainbow-pro');
+    for (const colorScheme of ['light', 'dark']) { // the button's word changes, and its width
+      await page.emulateMedia({ colorScheme });
+      await page.locator('#theme-toggle', { hasText: colorScheme === 'dark' ? 'light' : 'dark' }).waitFor();
+      const [title, button] = await page.evaluate(() => {
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector('h1'));
+        return [range, document.querySelector('#theme-toggle')].map((x) => x.getBoundingClientRect().toJSON());
+      });
+      assert.ok(title.right + 4 <= button.left, `the title ends at ${title.right}, the button starts at ${button.left}`);
+    }
+    const broken = await page.locator('.log__range, .log__model').evaluateAll((cells) => cells.flatMap((td) => {
+      const node = td.firstChild;
+      const parts = td.matches('.log__range') ? [node.data] : node.data.split(' ');
+      return parts.filter((part) => {
+        const range = document.createRange();
+        range.setStart(node, node.data.indexOf(part));
+        range.setEnd(node, node.data.indexOf(part) + part.length);
+        return new Set([...range.getClientRects()].map((r) => r.top)).size > 1;
+      });
+    }));
+    assert.deepEqual(broken, [], 'no order-number range and no word is split over two lines');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }, { drops: [...LINKED, drop('2026-02-21', 'Rainbow Max 512', 3000, 3010)] });
+}
+
+browse('charts: redrawn when the width changes, and only then', async ({ page, open }) => {
+  await atWidth(page, 320);
+  await open('?block=3030&sku=rainbow-pro');
+  const mark = () => chartSvg(page).evaluate((svg) => { svg.dataset.seen = 'yes'; });
+  const redrawn = async () => {
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+    return await chartSvg(page).getAttribute('data-seen') === null;
+  };
+  await mark();
+  await page.setViewportSize({ width: 320, height: 600 }); // an address bar coming or going
+  assert.equal(await redrawn(), false);
+  await atWidth(page, 420);
+  assert.equal(await redrawn(), true);
+  assert.deepEqual(await page.evaluate(badChartText), []);
+  for (const svg of ['#chart-wrap svg', '#spark-wrap svg']) {
+    assert.match(await page.getAttribute(svg, 'viewBox'), /^0 0 388 /);
+  }
+  await atWidth(page, 900);
+  assert.equal(await redrawn(), true);
+  await mark();
+  await atWidth(page, 1280);
+  assert.equal(await redrawn(), false, 'the desktop drawing scales by itself');
+  await atWidth(page, 320);
+  assert.equal(await redrawn(), true);
+  assert.deepEqual(await page.evaluate(badChartText), []);
+});
+
+let sendFont;
+const fontHeld = new Promise((resolve) => { sendFont = resolve; });
+browse('web font: the page paints without it, then takes it up', async ({ page, requests }) => {
+  await page.addInitScript(() => {
+    new PerformanceObserver(() => { window.painted = true; }).observe({ type: 'paint', buffered: true });
+  });
+  await page.goto(`${origin}/?block=3030&sku=rainbow-pro`, { waitUntil: 'commit' });
+  await page.waitForFunction(() => window.painted);
+  await page.locator('#meta-line:not(:empty)').waitFor();
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  const arrived = () => page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--font-arrived'));
+  assert.equal(await arrived(), '');
+  sendFont();
+  await page.waitForFunction(() => getComputedStyle(document.body).getPropertyValue('--font-arrived') === 'yes');
+
+  const asked = requests.filter((url) => url.startsWith('https:'));
+  assert.equal(asked.length, 1);
+  const font = new URL(asked[0]).searchParams;
+  assert.equal(font.get('display'), 'swap');
+  const used = await page.evaluate(() => [...new Set([...document.querySelectorAll('body, body *')]
+    .filter((el) => el.checkVisibility()).map((el) => getComputedStyle(el).fontWeight))].sort());
+  assert.equal(font.get('family'), `JetBrains Mono:wght@${used.join(';')}`);
+}, {
+  font: async (route) => {
+    await fontHeld;
+    await route.fulfill({ contentType: 'text/css', body: 'body { --font-arrived: yes; }' });
+  },
+});

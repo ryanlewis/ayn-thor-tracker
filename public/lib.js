@@ -152,7 +152,9 @@ export function chartScale(values, block, geom = {}) {
     lo = Math.min(lo, block - 40);
     hi = Math.max(hi, block + 40);
   }
-  const step = [50, 100, 200, 500, 1000].find((s) => (hi - lo) / s <= 4.5) ?? 1000;
-  const x = (v) => labelW + ((v - lo) / (hi - lo)) * (W - labelW - rightPad);
+  const perBlock = (W - labelW - rightPad) / (hi - lo);
+  let step = [50, 100, 200, 500, 1000].find((s) => (hi - lo) / s <= 4.5) ?? 1000;
+  while (W < 460 && step * perBlock < 40) step *= 2; // on a phone, room for a "3400xx" per tick
+  const x = (v) => labelW + (v - lo) * perBlock;
   return { lo, hi, step, x };
 }

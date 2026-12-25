@@ -22,11 +22,23 @@ const shortSku = (s) => s.replace('Clear Purple', 'CP');
 
 // ---------- rendering ----------
 
+// Charts are drawn at the width they have on a phone, so that text keeps its
+// size, and at 460 and scaled up on anything wider.
+const chartWidth = () => Math.max(240, Math.min(460, $('#chart-wrap').clientWidth));
+
+// Room for 15 characters beside a bar. The end of a name says as much as the
+// start ("max 512"), so it is the middle that goes.
+const barLabel = (sku) => {
+  const s = shortSku(sku).toLowerCase();
+  return s.length > 15 ? `${s.slice(0, 7)}…${s.slice(-7)}` : s;
+};
+
 function renderChart(drops, sel) {
   const packs = [...frontiers(drops)].sort((a, b) => b[1] - a[1]);
 
-  const W = 460;
+  const W = chartWidth();
   const labelW = 128;
+  const labelGap = W < 460 ? 7 : 10; // "rainbow max 512 *" only just fits on a phone
   const rightPad = 48;
   const pitch = 26;
   const barH = 12;
@@ -47,7 +59,7 @@ function renderChart(drops, sel) {
     const mine = sel && sku === sel.sku;
     const fill = mine ? 'var(--fg)' : i === 0 ? 'var(--fg-2)' : 'var(--fg-3)';
     const labelFill = mine ? 'var(--fg)' : 'var(--fg-2)';
-    rows += `<text x="${labelW - 10}" y="${y + barH - 2}" text-anchor="end" font-size="11" fill="${labelFill}">${esc(shortSku(sku)).toLowerCase()}${mine ? ' *' : ''}</text>
+    rows += `<text x="${labelW - labelGap}" y="${y + barH - 2}" text-anchor="end" font-size="11" fill="${labelFill}">${esc(barLabel(sku))}${mine ? ' *' : ''}</text>
       <rect x="${x(lo)}" y="${y}" width="${Math.max(1, x(f) - x(lo))}" height="${barH}" fill="${fill}"/>
       <text x="${x(f) + 6}" y="${y + barH - 2}" font-size="11" fill="var(--fg-1)">${esc(f)}</text>`;
   });
@@ -56,7 +68,17 @@ function renderChart(drops, sel) {
   if (sel) {
     const mx = x(sel.block);
     const anchor = mx > W - 90 ? 'end' : 'middle';
-    marker = `<line x1="${mx}" y1="16" x2="${mx}" y2="${axisY}" stroke="var(--fg)" stroke-width="1" stroke-dasharray="5 4"/>
+    const line = (y1, y2) => `<line x1="${mx}" y1="${y1}" x2="${mx}" y2="${y2}" stroke="var(--fg)" stroke-width="1" stroke-dasharray="5 4"/>`;
+    // The line stops short of any frontier number in its way.
+    let from = 16;
+    packs.forEach(([, f], i) => {
+      const left = x(f) + 6;
+      if (mx < left - 3 || mx > left + String(f).length * 7 + 3) return;
+      const y = top + i * pitch;
+      if (y - 3 > from) marker += line(from, y - 3);
+      from = y + barH + 3;
+    });
+    marker += `${line(from, axisY)}
       <text x="${anchor === 'end' ? mx - 6 : mx}" y="11" text-anchor="${anchor}" font-size="11" fill="var(--fg)">you: ${sel.block}xx</text>`;
   }
 
@@ -77,7 +99,7 @@ function renderSpark(drops, sku) {
   const f0 = series[0].frontier;
   const f1 = series[series.length - 1].frontier;
 
-  const W = 460;
+  const W = chartWidth();
   const H = 96;
   const padL = 4;
   const padR = 52;
@@ -155,7 +177,7 @@ function renderLog(drops, sel) {
       const mine = sel && it.sku === sel.sku;
       rows += `<tr class="${i === 0 ? 'log__day' : ''}${mine ? ' log__mine' : ''}">
         <td class="log__date">${i === 0 ? esc(day.date) : ''}</td>
-        <td>${esc(shortSku(it.sku)).toLowerCase()}${mine ? ' *' : ''}</td>
+        <td class="log__model">${esc(shortSku(it.sku)).toLowerCase()}${mine ? ' *' : ''}</td>
         <td class="log__range">${esc(it.from)}xx → ${esc(it.to)}xx</td>
         <td class="log__gain">+${esc(it.gain)}</td></tr>`;
     });
@@ -366,12 +388,23 @@ function buildChips() {
   updateChips();
 }
 
-function renderAll() {
+let drawnWidth;
+function drawCharts() {
+  drawnWidth = chartWidth();
   renderChart(data.drops, sel);
-  renderEta(data.drops, sel);
-  renderLog(data.drops, sel);
   if (sel) renderSpark(data.drops, sel.sku);
   else $('#spark-section').hidden = true;
+}
+// `resize` comes before the next paint, so there is no flicker, and drawing a
+// chart does not cause another.
+window.addEventListener('resize', () => {
+  if (chartWidth() !== drawnWidth) drawCharts();
+});
+
+function renderAll() {
+  drawCharts();
+  renderEta(data.drops, sel);
+  renderLog(data.drops, sel);
 }
 
 if (sel && !orderInput.value) orderInput.value = String(sel.block);
