@@ -288,9 +288,9 @@ test('a failed fetch, or a script that dies, has an alert that fits', (t) => {
   const early = [{ name: 'Set up', run: 'exit 1', env: {} }, ...readSteps(WORKFLOW)];
   assert.match(runJob('', { steps: early }).alerts[0].message, /^The job failed before it could fetch anything\./);
   // no script at all, as when the checkout fails
-  const [alert] = runJob('', { steps: broken('Fetch and merge', 'rm -r scripts; exit 1') }).alerts;
+  const [alert] = runJob('', { steps: broken('Fetch and merge', 'git rm -rqf scripts; exit 1') }).alerts;
   assert.equal(alert.title, 'ayn-thor-tracker update failed');
-  assert.match(alert.message, /actions/);
+  assert.match(alert.message, /^The job failed and could not say why\. /);
 });
 
 test('an alert that cannot be sent leaves the job red for the same reason', (t) => {
@@ -307,11 +307,12 @@ test('without a Cloudflare account the alert does not claim a deploy', (t) => {
 
 test('hostile row text stays text, within what hubbub accepts', (t) => {
   const { runJob, onRemote } = setup(t);
-  const evil = `$(touch pwned) \`touch pwned\` "; exit 0; ' \\ \${{ secrets.HUBBUB_ALERT_KEY }}`;
+  const evil = `$(touch pwned) \`touch pwned\` "; exit; ' \\ \${{ secrets.HUBBUB_ALERT_KEY }}`;
   const rows = [1, 2, 3, 4].map((n) => `<p>AYN Thor ${evil}: 35${n}0xx ${'\u{1F600}'.repeat(5000)}</p>`);
   const r = runJob(pageWith(`<p>9 ${'\u{1F600}'.repeat(5000)}</p>`, ...rows), { fail: 'npx' });
   const [{ title, message }] = r.alerts;
   assert.ok(message.includes(evil));
+  assert.match(message, /Why: after "9 \u{1F600}/u);
   assert.ok(Buffer.byteLength(title) <= 256 && Buffer.byteLength(message) <= 4096, `${Buffer.byteLength(message)} bytes`);
   assert.ok(!r.calls.some((c) => c.includes('AYN Thor')));
   assert.ok(onRemote('scripts/refused-rows.json').length < 5000);
