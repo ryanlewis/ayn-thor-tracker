@@ -1,5 +1,5 @@
-// Runs the real steps of update.yml, in order and honouring each `if:`, in a
-// temporary clone with a local remote. AYN's page is the saved fixture, and
+// Runs the real steps of update.yml and deploy.yml, in order and honouring each
+// `if:`, in a temporary clone with a local remote. AYN's page is the saved fixture, and
 // npm, npx and curl are fakes, the only ones on PATH: nothing leaves the machine.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,6 +13,7 @@ import { delimiter, join } from 'node:path';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const WORKFLOW = readFileSync(join(REPO, '.github/workflows/update.yml'), 'utf8');
+const DEPLOY = readFileSync(join(REPO, '.github/workflows/deploy.yml'), 'utf8');
 const FIXTURE = readFileSync(join(REPO, 'tests/fixtures/dashboard-2026-12-25.html'), 'utf8');
 
 // Just enough YAML for this file's steps; anything else is an error.
@@ -37,6 +38,12 @@ function readSteps(yaml) {
   return steps;
 }
 
+// The `concurrency:` of a whole workflow.
+function readConcurrency(yaml) {
+  const [, group, block] = /^concurrency:(?: (\S+))?\n((?: {2}.*\n)*)/m.exec(yaml) ?? [];
+  return { group, ...Object.fromEntries([...(block ?? '').matchAll(/^ {2}([\w-]+): (\S+)/gm)].map((m) => [m[1], m[2]])) };
+}
+
 const SECRETS = { HUBBUB_ALERT_KEY: 'test-key', CLOUDFLARE_API_TOKEN: 'cf-token' };
 const VARS = { CLOUDFLARE_ACCOUNT_ID: 'cf-account' };
 
@@ -52,7 +59,9 @@ function setup(t) {
   t.after(() => rmSync(dir, { recursive: true }));
   const bin = join(dir, 'bin');
   const remote = join(dir, 'remote.git');
+  const site = join(dir, 'site'); // what a deploy put on the site
   mkdirSync(bin);
+  mkdirSync(site);
   for (const tool of ['git', 'bash', 'date', 'cat', 'cp']) {
     const found = process.env.PATH.split(delimiter).map((p) => join(p, tool)).find(existsSync);
     symlinkSync(found, join(bin, tool));
@@ -71,7 +80,8 @@ if [ ${tool} = curl ]; then
   done
   printf %s "\${HTTP:-200}"
 fi
-[ "$FAIL" != ${tool} ]
+[ "$FAIL" != ${tool} ] || exit 1
+if [ ${tool} = npx ]; then cp -r public/. "${site}"; fi
 `);
     chmodSync(join(bin, tool), 0o755);
   }
@@ -103,27 +113,43 @@ globalThis.fetch = async () => {
   let runs = 0;
   const onRemote = (path) => git(`--git-dir=${remote}`, 'show', `main:${path}`);
   const head = () => git(`--git-dir=${remote}`, 'rev-parse', 'main');
-  // One run of the job in a fresh checkout. `fail` breaks one tool, `http` is
-  // hubbub's answer, `channels` what it says of each channel, `sha` the commit
-  // the run was started for.
-  function runJob(
+  const onSite = (path) => readFileSync(join(site, path), 'utf8');
+  // Somebody merges a change of this file.
+  let merges = 0;
+  function merge(path, change) {
+    const clone = join(dir, `merge${++merges}`);
+    git('clone', '-q', remote, clone);
+    const file = join(clone, path);
+    writeFileSync(file, change(existsSync(file) ? readFileSync(file, 'utf8') : ''));
+    git('-C', clone, 'add', '.');
+    git('-C', clone, '-c', 'user.name=p', '-c', 'user.email=p@p', 'commit', '-qm', `merge ${merges}`);
+    execFileSync('git', ['-C', clone, 'push', '-q'], { env: { ...env, MERGE: '1' }, stdio: 'pipe' });
+  }
+  // One run of a workflow, on a new machine. It stops before each step, with the
+  // step's name. `fail` breaks one tool: 'push' every push of the data, and
+  // 'push once' the first. `http` is hubbub's answer, `channels` what it says of
+  // each channel, `sha` the commit the run was started for, `before` what
+  // happens elsewhere just before a step.
+  function* startJob(
     page,
-    { fail = '', http = '200', channels = {}, sha = head(), vars = VARS, secrets = SECRETS, steps = readSteps(WORKFLOW) } = {},
+    {
+      fail = '', http = '200', channels = {}, sha = head(), vars = VARS, secrets = SECRETS, before = {},
+      workflow = WORKFLOW, steps = readSteps(workflow),
+    } = {},
   ) {
     const work = join(dir, `run${++runs}`);
     const temp = join(dir, `temp${runs}`);
     mkdirSync(temp);
-    git('clone', '-q', remote, work);
-    // Like actions/checkout: that commit, unless told a branch.
-    const checkout = steps.find((s) => s.uses?.startsWith('actions/checkout@'));
-    if (checkout.with?.ref !== 'main') git('-C', work, 'checkout', '-q', '-B', 'main', sha);
     writeFileSync(join(dir, 'page.html'), page);
     for (const file of ['calls', 'alerts']) writeFileSync(join(dir, file), '');
-    if (fail === 'push') { // the first push only: a later one must not slip through
+    const hook = join(remote, 'hooks/pre-receive');
+    rmSync(hook, { force: true });
+    if (fail.startsWith('push')) {
       const tried = join(temp, 'push-tried');
-      writeFileSync(join(remote, 'hooks/pre-receive'), `#!/bin/bash\n[ -e "${tried}" ] || { : > "${tried}"; exit 1; }\n`);
-      chmodSync(join(remote, 'hooks/pre-receive'), 0o755);
-    } else rmSync(join(remote, 'hooks/pre-receive'), { force: true });
+      const refuse = fail === 'push' ? 'exit 1' : `[ -e "${tried}" ] || { : > "${tried}"; exit 1; }`;
+      writeFileSync(hook, `#!/bin/bash\n[ -z "$MERGE" ] || exit 0\n${refuse}\n`);
+      chmodSync(hook, 0o755);
+    }
 
     let ok = true;
     const outcomes = {}; // by step id
@@ -136,7 +162,14 @@ globalThis.fetch = async () => {
       return f(steps, string(vars), string(secrets), () => !ok, () => ok);
     };
     for (const step of steps) {
-      if (step.uses) continue; // the checkout is done above, node is there
+      yield step.name ?? step.uses;
+      before[step.name]?.();
+      if (step.uses?.startsWith('actions/checkout@')) {
+        // Like the action: only the newest commit of a branch, or the run's own.
+        git('clone', '-q', ...(step.with?.ref === 'main' ? ['--depth=1'] : []), `file://${remote}`, work);
+        if (step.with?.ref !== 'main') git('-C', work, 'checkout', '-q', '-B', 'main', sha);
+      }
+      if (step.uses) continue; // node is there
       const condition = step.if ?? 'success()';
       const run = evaluate(/\b(failure|success|always)\(\)/.test(condition) ? condition : `success() && (${condition})`);
       const outputs = {};
@@ -163,11 +196,40 @@ globalThis.fetch = async () => {
         }
       }
       if (step.id) outcomes[step.id] = { outputs, outcome };
+      if (step.id === 'commit') rmSync(hook, { force: true }); // a later push must not slip through
     }
     const read = (file) => readFileSync(join(dir, file), 'utf8').split('\n').filter(Boolean);
     return { ok, failedStep, ran, calls: read('calls'), alerts: read('alerts').map((a) => JSON.parse(a)) };
   }
-  return { runJob, onRemote, head };
+  function finish(job) {
+    let next;
+    do next = job.next(); while (!next.done);
+    return next.value;
+  }
+  const runJob = (page, options) => finish(startJob(page, options));
+
+  // Runs that overlap, by GitHub's documented rules for `concurrency`: the others
+  // are triggered when the first is about to deploy. Those of its group wait, in
+  // order; without `queue: max` a new one cancels the one that waits. Any other
+  // runs from start to end meanwhile. Returns the results, undefined if cancelled.
+  function overlap(page, first, ...others) {
+    const start = (o) => startJob(page, o);
+    const running = start(first);
+    while (running.next().value !== 'Deploy to Cloudflare');
+    const { group, queue } = readConcurrency(first.workflow);
+    const results = [];
+    let waiting = [];
+    others.forEach((o, i) => {
+      o.trigger?.();
+      const mine = readConcurrency(o.workflow);
+      if (!group || mine.group !== group) results[i + 1] = runJob(page, o);
+      else waiting = [...(queue === 'max' && mine.queue === 'max' ? waiting : []), i];
+    });
+    results[0] = finish(running);
+    for (const i of waiting) results[i + 1] = runJob(page, others[i]);
+    return Array.from({ length: others.length + 1 }, (_, i) => results[i]);
+  }
+  return { runJob, onRemote, head, merge, onSite, overlap };
 }
 
 const FAIL_STEP = "Fail on a new bad row in AYN's data";
@@ -305,6 +367,103 @@ test('a failed push alerts, and the bad row alerts again next time', (t) => {
   assert.equal(onRemote('public/data.json'), before);
   assert.equal(onRemote('scripts/refused-rows.json'), '{}');
   assert.equal(runJob(page).failedStep, FAIL_STEP);
+});
+
+const NEW_CODE = ['public/new.js', () => 'new\n'];
+const NEW_DATA = /"date":"2026-12-05","sku":"Black Lite","from":3397,"to":3499/;
+
+test('a deploy and an update that overlap leave the newest code and data on the site', (t) => {
+  const update = { workflow: WORKFLOW };
+  const deploy = { workflow: DEPLOY };
+  const both = ({ onSite, onRemote }, results, name) => {
+    assert.ok(results.every((r) => r?.ok), name);
+    assert.match(onSite('data.json'), NEW_DATA, name);
+    assert.equal(onSite('new.js'), 'new\n', name);
+    assert.match(onRemote('public/data.json'), NEW_DATA, name);
+    assert.equal(onRemote('public/new.js'), 'new', name);
+  };
+
+  let world = setup(t);
+  world.merge(...NEW_CODE);
+  both(world, world.overlap(pageWith(GOOD), deploy, update), 'the deploy first');
+
+  world = setup(t);
+  const trigger = () => world.merge(...NEW_CODE);
+  both(world, world.overlap(pageWith(GOOD), update, { ...deploy, trigger }), 'the update first');
+
+  // the merge lands while the update is fetching
+  world = setup(t);
+  both(world, world.overlap(pageWith(GOOD), { ...update, before: { 'Commit if changed': trigger } }, deploy), 'in the middle');
+});
+
+test('two quick merges do not cancel an update that waits', (t) => {
+  const { merge, overlap, onSite } = setup(t);
+  const deploy = { workflow: DEPLOY };
+  const results = overlap(
+    pageWith(GOOD), deploy, { workflow: WORKFLOW },
+    { ...deploy, trigger: () => merge(...NEW_CODE) }, { ...deploy, trigger: () => merge('public/newer.js', () => 'newer') },
+  );
+  assert.deepEqual(results.map((r) => r?.ok), [true, true, true, true]);
+  assert.match(onSite('data.json'), NEW_DATA);
+  assert.equal(onSite('newer.js'), 'newer');
+  for (const workflow of [WORKFLOW, DEPLOY]) {
+    assert.deepEqual(readConcurrency(workflow), { group: 'site', queue: 'max' }); // so nothing running is cancelled either
+  }
+});
+
+test('re-running an old deploy puts the newest data on the site', (t) => {
+  const { runJob, head, onSite } = setup(t);
+  const sha = head();
+  assert.equal(runJob(pageWith(GOOD)).ok, true);
+  assert.equal(runJob('', { workflow: DEPLOY, sha }).ok, true);
+  assert.match(onSite('data.json'), NEW_DATA);
+});
+
+test('a push refused because of a merge is tried again on top of it', (t) => {
+  for (const fail of ['', 'push once']) {
+    const { runJob, merge, onRemote, onSite } = setup(t);
+    const r = runJob(pageWith(GOOD), { fail, before: { 'Commit if changed': () => merge(...NEW_CODE) } });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.alerts, []);
+    assert.match(onRemote('public/data.json'), NEW_DATA);
+    assert.equal(onRemote('public/new.js'), 'new');
+    assert.match(onSite('data.json'), NEW_DATA);
+    assert.equal(onSite('new.js'), 'new\n');
+  }
+  // the list of bad rows, likewise
+  const { runJob, merge, onRemote } = setup(t);
+  runJob(pageWith(row('2026/1/5', BAD)), { before: { [LIST_STEP]: () => merge(...NEW_CODE) } });
+  assert.deepEqual(JSON.parse(onRemote('scripts/refused-rows.json')), { [BAD_ROW]: 1 });
+  assert.equal(onRemote('public/new.js'), 'new');
+});
+
+test('a merge that conflicts with the new data wins, and an alert goes out', (t) => {
+  const { runJob, merge, onRemote, onSite } = setup(t);
+  const page = pageWith(GOOD, row('2026/1/5', BAD));
+  const edit = (json) => json.replace(/"updated": ".*?"/, '"updated": "2026-12-25T12:00:00.000Z"');
+  const r = runJob(page, { before: { 'Commit if changed': () => merge('public/data.json', edit) } });
+  assert.equal(r.failedStep, 'Commit if changed');
+  assert.equal(r.alerts.length, 1);
+  assert.match(r.alerts[0].message, /^The new data could not be committed and pushed/);
+  assert.ok(r.alerts[0].message.includes(BAD_ROW));
+  assert.match(onRemote('public/data.json'), /2026-12-25T12:00:00\.000Z/);
+  assert.doesNotMatch(onRemote('public/data.json'), NEW_DATA);
+  assert.equal(onRemote('scripts/refused-rows.json'), '{}');
+  assert.throws(() => onSite('data.json')); // no deploy
+  // the next run has it all
+  assert.equal(runJob(page).failedStep, FAIL_STEP);
+  assert.match(onSite('data.json'), NEW_DATA);
+});
+
+// GitHub cancels a job at its time limit, and then no failure() step runs. A
+// step at its limit fails, so the alert goes out.
+test('every job has a time limit, and each step of the update its own', () => {
+  const limit = (yaml) => Number(/^ {4}timeout-minutes: (\d+)$/m.exec(yaml)?.[1]);
+  assert.ok(limit(DEPLOY) <= 15 && limit(WORKFLOW) <= 30);
+  const steps = readSteps(WORKFLOW);
+  const early = steps.slice(0, steps.findIndex((s) => s.name === FAIL_STEP));
+  const total = early.reduce((sum, s) => sum + Number(s['timeout-minutes']), 0);
+  assert.ok(total < limit(WORKFLOW), `${total} minutes`);
 });
 
 test('nothing usable on the page: every run says so and names a refused row', (t) => {
@@ -452,6 +611,13 @@ test('no script in the workflow holds an expression, and only the alert has the 
   for (const step of readSteps(WORKFLOW).filter((s) => s.run)) {
     assert.doesNotMatch(step.run, /\$\{\{/, step.name);
     assert.equal(JSON.stringify(step.env).includes('HUBBUB'), step.name === ALERT_STEP, step.name);
+  }
+  for (const [workflow, contents] of [[WORKFLOW, 'write'], [DEPLOY, 'read']]) {
+    assert.equal(workflow.match(/CLOUDFLARE_API_TOKEN\b.*secrets/g).length, 1);
+    assert.deepEqual(
+      readSteps(workflow).filter((s) => 'CLOUDFLARE_API_TOKEN' in s.env).map((s) => s.name), ['Deploy to Cloudflare'],
+    );
+    assert.equal(/^permissions:\n((?: .*\n)*)/m.exec(workflow)[1], `  contents: ${contents}\n`);
   }
   assert.equal(WORKFLOW.match(/secrets\.HUBBUB_ALERT_KEY/g).length, 1);
 });
