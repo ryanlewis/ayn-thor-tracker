@@ -13,7 +13,9 @@ const LS_KEY = 'ayn-thor-tracker';
 const NO_DATA = "couldn't load the shipping data — please try again later.";
 
 const $ = (sel) => document.querySelector(sel);
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// Everything from data.json goes through esc() on its way into innerHTML, dates
+// and numbers too: safe as text and inside a quoted attribute.
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const slug = (s) => s.toLowerCase().replace(/\s+/g, '-');
 const fmtDate = (d) => d.toISOString().slice(0, 10);
 const shortSku = (s) => s.replace('Clear Purple', 'CP');
@@ -47,7 +49,7 @@ function renderChart(drops, sel) {
     const labelFill = mine ? 'var(--fg)' : 'var(--fg-2)';
     rows += `<text x="${labelW - 10}" y="${y + barH - 2}" text-anchor="end" font-size="11" fill="${labelFill}">${esc(shortSku(sku)).toLowerCase()}${mine ? ' *' : ''}</text>
       <rect x="${x(lo)}" y="${y}" width="${Math.max(1, x(f) - x(lo))}" height="${barH}" fill="${fill}"/>
-      <text x="${x(f) + 6}" y="${y + barH - 2}" font-size="11" fill="var(--fg-1)">${f}</text>`;
+      <text x="${x(f) + 6}" y="${y + barH - 2}" font-size="11" fill="var(--fg-1)">${esc(f)}</text>`;
   });
 
   let marker = '';
@@ -95,9 +97,9 @@ function renderSpark(drops, sku) {
   $('#spark-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(sku)} frontier over time">
     <line x1="${padL}" y1="${base}" x2="${W - padR + 40}" y2="${base}" stroke="var(--rule)"/>
     <path d="${path}" fill="none" stroke="var(--fg)" stroke-width="1.5"/>
-    <text x="${x(t1) + 6}" y="${y(f1) + 4}" font-size="11" fill="var(--fg-1)">${f1}</text>
-    <text x="${padL}" y="${base + 15}" font-size="10" fill="var(--fg-2)">${series[0].date}</text>
-    <text x="${W - padR + 40}" y="${base + 15}" text-anchor="end" font-size="10" fill="var(--fg-2)">${dates[dates.length - 1]}</text>
+    <text x="${x(t1) + 6}" y="${y(f1) + 4}" font-size="11" fill="var(--fg-1)">${esc(f1)}</text>
+    <text x="${padL}" y="${base + 15}" font-size="10" fill="var(--fg-2)">${esc(series[0].date)}</text>
+    <text x="${W - padR + 40}" y="${base + 15}" text-anchor="end" font-size="10" fill="var(--fg-2)">${esc(dates[dates.length - 1])}</text>
   </svg>`;
   $('#spark-section').hidden = false;
 }
@@ -152,10 +154,10 @@ function renderLog(drops, sel) {
     day.items.forEach((it, i) => {
       const mine = sel && it.sku === sel.sku;
       rows += `<tr class="${i === 0 ? 'log__day' : ''}${mine ? ' log__mine' : ''}">
-        <td class="log__date">${i === 0 ? day.date : ''}</td>
+        <td class="log__date">${i === 0 ? esc(day.date) : ''}</td>
         <td>${esc(shortSku(it.sku)).toLowerCase()}${mine ? ' *' : ''}</td>
-        <td class="log__range">${it.from}xx → ${it.to}xx</td>
-        <td class="log__gain">+${it.gain}</td></tr>`;
+        <td class="log__range">${esc(it.from)}xx → ${esc(it.to)}xx</td>
+        <td class="log__gain">+${esc(it.gain)}</td></tr>`;
     });
   }
   const pace = packPace(drops);

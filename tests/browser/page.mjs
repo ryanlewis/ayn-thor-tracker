@@ -69,7 +69,8 @@ after(async () => {
 // Any page or console error fails the test, unless it matches `ignore`.
 function browse(name, fn, {
   updated = hoursAgo(4),
-  answer = (route) => route.fulfill({ json: { updated, drops: DROPS } }),
+  drops = DROPS,
+  answer = (route) => route.fulfill({ json: { updated, drops } }),
   ignore,
   ...contextOptions
 } = {}) {
@@ -472,7 +473,7 @@ browse('drops that cannot be used are left out, and the rest still show', async 
   assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
   assert.equal(await page.locator('#log-wrap tr').count(), 7);
   assert.equal(await visible(page, '#stale'), false);
-}, { answer: (route) => route.fulfill({ json: { ...good, drops: [...DROPS, ...UNUSABLE_DROPS] } }) });
+}, { drops: [...DROPS, ...UNUSABLE_DROPS] });
 
 // Types an order and presses Track while data.json is still on its way.
 function browseEarly(name, stored, fn) {
@@ -519,3 +520,72 @@ browse('an order number typed before app.js runs is trimmed too', async ({ page,
   await open();
   assert.equal(await page.inputValue('#order-input'), '2761');
 });
+
+// ---------- AYN's text is data, never markup ----------
+
+// Every element that the page's own code never makes, and every inline
+// handler, plus whether a hostile value managed to run.
+const injected = (page) => page.evaluate(() => ({
+  ran: window.ran,
+  markup: [...document.querySelectorAll('body *')]
+    .filter((el) => el.matches('img, b[id]') || [...el.attributes].some((a) => /^on/i.test(a.name)))
+    .map((el) => el.outerHTML),
+}));
+const CLEAN = { ran: undefined, markup: [] };
+
+const HOSTILE_NAMES = [
+  'Foo" onclick="ran=1" a="',
+  "Foo' onclick='ran=1' a='",
+  '<img src=x onerror=ran=1>',
+  '&quot; onclick=&quot;ran=1',
+  'Black 7" & 6\' <b id=x>Max</b>', // a known colour, so only the model is odd
+];
+for (const sku of HOSTILE_NAMES) {
+  const name = sku.toLowerCase();
+  browse(`hostile model name reads as plain text: ${sku}`, async ({ page, open }) => {
+    await open();
+    await page.fill('#order-input', '3115');
+    await page.locator('[role=radio]', { hasText: name.replace('black ', '') }).click();
+    if (name.startsWith('black ')) await chip(page, 'black').click();
+    await track(page);
+
+    assert.ok((await chartText(page)).includes(`${name} *`));
+    assert.ok((await page.locator('#log-wrap td').allTextContents()).includes(`${name} *`));
+    assert.equal(await page.getAttribute('#spark-wrap svg', 'aria-label'), `${sku} frontier over time`);
+    assert.equal(await text(page, '#spark-title'), `${name} over time`);
+    const estimate = await eta(page);
+    assert.equal(estimate.detail[0], `${name} frontier: 3015xx · you: 3115xx · 100 blocks to go`);
+    await page.click('#spark-wrap svg');
+    assert.deepEqual(await injected(page), CLEAN);
+
+    await page.reload(); // the name also makes the round trip through the URL
+    await page.locator('#meta-line:not(:empty)').waitFor();
+    assert.deepEqual(await eta(page), estimate);
+    assert.deepEqual(await injected(page), CLEAN);
+  }, { drops: [...DROPS, drop('2026-02-19', sku, 2990, 2995), drop('2026-02-21', sku, 2995, 3015)] });
+}
+
+const IMG = '<img src=x onerror=ran=1>';
+// Chrome's date parser skips text in brackets, so these are valid dates too.
+const hostileDate = (date) => `${date} (${IMG})`;
+
+browse('hostile dates read as plain text', async ({ page, open }) => {
+  await open('?block=3115&sku=foo');
+  assert.deepEqual(
+    await page.locator('#spark-wrap text').allTextContents(),
+    ['3015', hostileDate('2026-02-19'), hostileDate('2026-02-21')],
+  );
+  assert.equal(await page.locator('.log__date').first().textContent(), hostileDate('2026-02-21'));
+  assert.ok((await text(page, '#meta-line')).startsWith(`last drop: ${hostileDate('2026-02-21')}`));
+  assert.deepEqual(await injected(page), CLEAN);
+}, {
+  drops: [...DROPS, drop(hostileDate('2026-02-19'), 'Foo', 2990, 2995), drop(hostileDate('2026-02-21'), 'Foo', 2995, 3015)],
+});
+
+browse('a drop with hostile order numbers is left out', async ({ page, open }) => {
+  await open();
+  assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
+  assert.equal(await page.locator('[role=radio]', { hasText: 'foo' }).count(), 0);
+  assert.equal(await page.locator('.log__range').first().textContent(), '3140xx → 3200xx');
+  assert.deepEqual(await injected(page), CLEAN);
+}, { drops: [...DROPS, drop('2026-02-22', 'Foo', IMG, IMG)] });
