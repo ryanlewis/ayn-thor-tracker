@@ -9,6 +9,7 @@
 // Data, clock and network are all fixed: see DROPS, NOW and browse().
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
@@ -62,10 +63,12 @@ before(async () => {
       res.writeHead(404).end();
     }
   });
-  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening'); // throws if the server cannot start
   origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({
     channel: process.env.BROWSER_CHANNEL,
+    timeout: 30000, // the default is three minutes
     // A preconnect goes past the request routing in browse(), so names don't resolve.
     args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
   });
