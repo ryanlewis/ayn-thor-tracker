@@ -94,7 +94,7 @@
     <li>every thor order lives on <b>one shared order-number line</b>, whatever the model. ayn ships each model in sweeps along that line, and publishes ranges like <code>2502xx</code> with the last digits masked — so everything here works in blocks of ~100 orders.</li>
     <li>each bar shows a model's <b>frontier</b>: the highest order number it has shipped past so far. the dashed line is <b>your order</b> — when your model's bar reaches it, your unit ships.</li>
     <li>bars differ because models get swept at different times, not in fairness order. a model sitting behind yours isn't "late" — its sweep just hasn't come round yet. by the same token, the leader passing your number means nothing until <em>your</em> model's sweep arrives.</li>
-    <li>the <b>eta</b> extrapolates your model's shipping pace: the early end of the window assumes the recent working pace keeps up, the late end uses the long-run average including pauses. ayn has paused the whole line before (three weeks in july) — expect the window, not the headline date.</li>
+    <li>the <b>eta</b> extrapolates your model's shipping pace: the headline date is halfway between its pace without pauses and its long-run average with them. models ship in lumps, so the window is wider at both ends by your model's own usual wait between drops. replayed on orders from august to mid-october, the real date fell inside the window about 7 times in 10, and later about 2 in 10 — expect the window, not the headline date.</li>
     <li>the step chart shows your model's frontier over time; flat stretches are pauses.</li>
     <li>all of it is derived from ayn's public dashboard by extrapolation — an educated guess, not a promise, and not ayn's word.</li>
   </ul>

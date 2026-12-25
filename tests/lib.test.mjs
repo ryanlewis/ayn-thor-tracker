@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { humanizeDays, lastMove, dropLog, packPace } from '../public/lib.js';
+import { computeEta, dropWait, humanizeDays, lastMove, dropLog, packPace } from '../public/lib.js';
 
 const seed = JSON.parse(
   readFileSync(new URL('./fixtures/data-2026-08-15.json', import.meta.url), 'utf8'),
@@ -64,6 +64,41 @@ test('packPace: republished overlapping slices do not double-count', () => {
     { date: '2026-01-03', sku: 'A', from: 100, to: 170 }, // republished wider
   ];
   assert.equal(packPace(over).overall, (170 - 100) / 2); // frontier gain, not 50+70
+});
+
+// One model, a block further with each drop, with these waits in between.
+const dropsWithWaits = (sku, waits) => {
+  let day = Date.parse('2026-01-01');
+  return [0, ...waits].map((wait, i) => {
+    day += wait * 86400000;
+    return { date: new Date(day).toISOString().slice(0, 10), sku, from: 100 + i, to: 101 + i };
+  });
+};
+
+test('dropWait: longer than about four in five of the waits between a model\'s drops', () => {
+  assert.equal(dropWait(dropsWithWaits('A', [1, 9, 2, 8, 3, 7, 4, 6, 5, 30]), 'A'), 9);
+  assert.equal(dropWait(dropsWithWaits('A', [5, 1, 3]), 'A'), 5);
+  const twiceInADay = [...dropsWithWaits('A', [5, 1, 3]), { date: '2026-01-10', sku: 'A', from: 104, to: 105 }];
+  assert.equal(dropWait(twiceInADay, 'A'), 5, 'two slices on one day are one drop');
+});
+
+test('dropWait: fewer than three waits borrow from every model, but never shorten', () => {
+  const others = dropsWithWaits('B', Array(10).fill(10));
+  assert.equal(dropWait([...others, ...dropsWithWaits('A', [1, 2])], 'A'), 10);
+  assert.equal(dropWait([...others, ...dropsWithWaits('A', [1, 2, 1])], 'A'), 2, 'three are enough');
+  assert.equal(dropWait([...others, ...dropsWithWaits('A', [25])], 'A'), 25);
+  assert.equal(dropWait(dropsWithWaits('A', [4]), 'A'), 4, 'nobody to borrow from');
+});
+
+test('computeEta: the window is wider by one wait at each end, and starts today at the earliest', () => {
+  // 20 blocks in 20 days, no pause: 1 a day either way, so all the width is the wait.
+  const drops = dropsWithWaits('A', Array(10).fill(2)).map((d, i) => ({ ...d, from: 100 + 2 * i, to: 102 + 2 * i }));
+  const now = Date.parse('2026-02-01T12:00Z');
+  const days = (date) => (date - now) / 86400000;
+  const far = computeEta(drops, 'A', 132, now);
+  assert.deepEqual([far.opt, far.mid, far.cons].map(days), [8, 10, 12]);
+  const near = computeEta(drops, 'A', 123, now);
+  assert.deepEqual([near.opt, near.mid, near.cons].map(days), [0, 1, 3]);
 });
 
 test('smoke: real data shapes', () => {

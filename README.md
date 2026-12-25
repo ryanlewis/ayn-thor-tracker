@@ -28,7 +28,7 @@ The first time such a row turns up, the run also fails and sends an alert, after
 
 - **Frontier** = running max `to` per SKU. Order numbers are one global sequence swept per-SKU, so frontier movement is the throughput — never sum range widths across SKUs.
 - **Rates** = frontier gain per day, both overall and "active" (excluding whole-line gaps > 4 days — AYN paused entirely 2026-07-18 → 2026-08-06).
-- **ETA** = remaining blocks / rate, shown as an optimistic→conservative window with a relative phrasing ("about 6 weeks away").
+- **ETA** = remaining blocks / rate. The headline date is halfway between the active and overall rates, with a relative phrasing ("about 6 weeks away"). The window runs from the active-rate date to the overall-rate date, plus the model's own usual wait between drops at each end. `node scripts/replay.mjs` replays the history to show how often the window was right.
 - **Sweep pace** (the "latest drops" panel) = frontier movement per day summed across SKUs, trailing ~14 active days vs lifetime. Frontier gain, not slice widths — AYN republishes overlapping slices, which would double-count. Context only; ETAs use the viewer's own SKU rate.
 
 ## Development

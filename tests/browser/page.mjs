@@ -22,7 +22,8 @@ const hoursAgo = (h) => new Date(NOW - h * HOUR).toISOString();
 const drop = (date, sku, from, to) => ({ date, sku, from, to });
 // Rates come out whole: from 02-01 to the last drop is 20 days, 12 of them
 // active (02-05 to 02-13 is a pause). Rainbow Pro gains 60 blocks (5/day
-// active, 3 overall) and Black Max 120 (10 and 6).
+// active, 3 overall) and Black Max 120 (10 and 6). The usual wait is 10 days
+// for both, which is what the window adds at each end.
 const DROPS = [
   drop('2026-01-28', 'Black Lite', 2850, 2950),
   drop('2026-01-30', 'Black Lite', 2950, 2960),
@@ -153,7 +154,7 @@ async function eta(page) {
 const RAINBOW_PRO_3030 = {
   headline: '~2026-03-09',
   rel: '8 days away',
-  window: 'window: 2026-03-07 → 2026-03-11',
+  window: 'window: 2026-03-01 → 2026-03-21',
   detail: [
     'rainbow pro frontier: 3000xx · you: 3030xx · 30 blocks to go',
     'rate: ~5.0 blocks/day active · ~3.0 overall',
@@ -277,14 +278,14 @@ const OUTCOMES = {
   'estimate, ahead of the pack': ['3230', 'black-max', {
     headline: '~2026-03-05',
     rel: '4 days away',
-    window: 'window: 2026-03-04 → 2026-03-06',
+    window: 'window: 2026-03-01 → 2026-03-16',
     detail: ['black max frontier: 3200xx · you: 3230xx · 30 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
     caveat: null,
   }],
   'estimate, due within the day': ['3201', 'black-max', {
     headline: '~2026-03-01',
     rel: 'any day now',
-    window: 'window: 2026-03-01 → 2026-03-01',
+    window: 'window: 2026-03-01 → 2026-03-11',
     detail: ['black max frontier: 3200xx · you: 3201xx · 1 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
     caveat: null,
   }],
@@ -307,14 +308,14 @@ const OUTCOMES = {
   '250 blocks past the leader is not a long extrapolation': ['3450', 'black-max', {
     headline: '~2026-04-03',
     rel: 'about 5 weeks away',
-    window: 'window: 2026-03-26 → 2026-04-12',
+    window: 'window: 2026-03-16 → 2026-04-22',
     detail: ['black max frontier: 3200xx · you: 3450xx · 250 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
     caveat: null,
   }],
   '251 blocks past the leader is': ['3451', 'black-max', {
     headline: '~2026-04-03',
     rel: 'about 5 weeks away',
-    window: 'window: 2026-03-26 → 2026-04-12',
+    window: 'window: 2026-03-16 → 2026-04-22',
     detail: ['black max frontier: 3200xx · you: 3451xx · 251 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
     caveat: 'long extrapolation — the further out, the rougher the guess',
   }],
@@ -364,8 +365,9 @@ browse('a model with no known colour needs none, and drops the one picked', asyn
   assert.deepEqual(await disabled(page), ['black', 'white', 'rainbow', 'clear purple']);
   await track(page);
   assert.equal(query(page), '?block=3115&sku=jade-pro');
-  const { headline, rel } = await eta(page);
-  assert.deepEqual([headline, rel], ['~2026-03-11', '10 days away']);
+  const { headline, rel, window } = await eta(page);
+  // Two drops make one wait, too few to go by: this one borrows from every model.
+  assert.deepEqual([headline, rel, window], ['~2026-03-11', '10 days away', 'window: 2026-03-01 → 2026-03-21']);
 });
 
 browse('impossible combinations are disabled, from either side', async ({ page, open }) => {
@@ -762,7 +764,7 @@ const said = (page) => page.evaluate(() => window.said.splice(0));
 browse('announcements: a tracked order once, and nothing as the page loads', async ({ page, open }) => {
   await page.addInitScript(LISTEN);
   const rainbow = [
-    '~2026-03-09 8 days away', 'window: 2026-03-07 → 2026-03-11', ...RAINBOW_PRO_3030.detail, RAINBOW_PRO_3030.caveat,
+    '~2026-03-09 8 days away', 'window: 2026-03-01 → 2026-03-21', ...RAINBOW_PRO_3030.detail, RAINBOW_PRO_3030.caveat,
   ].join('\n');
   await open();
   assert.deepEqual(await said(page), []);
