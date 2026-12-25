@@ -65,9 +65,15 @@ after(async () => {
 });
 
 // One test in a fresh browser profile. `open(query)` loads the page and waits
-// for app.js to finish. Any page or console error fails the test, unless it
-// matches `ignore`.
-function browse(name, fn, { updated = hoursAgo(4), drops = DROPS, ignore, ...contextOptions } = {}) {
+// for app.js to finish. `answer(route)` replies to the request for data.json.
+// Any page or console error fails the test, unless it matches `ignore`.
+function browse(name, fn, {
+  updated = hoursAgo(4),
+  drops = DROPS,
+  answer = (route) => route.fulfill({ json: { updated, drops } }),
+  ignore,
+  ...contextOptions
+} = {}) {
   test(name, async () => {
     const context = await browser.newContext({
       timezoneId: 'Pacific/Kiritimati', // UTC+14: a date formatted in local time shows up
@@ -81,7 +87,7 @@ function browse(name, fn, { updated = hoursAgo(4), drops = DROPS, ignore, ...con
         const url = route.request().url();
         // Without our own origin: its random port can hold any four digits.
         requests.push(url.replace(origin, '') + (route.request().postData() ?? ''));
-        if (url === `${origin}/data.json`) return route.fulfill({ json: { updated, drops } });
+        if (url === `${origin}/data.json`) return answer(route);
         if (url.startsWith(`${origin}/`)) return route.continue();
         // The stylesheet's web font gets an empty answer. Anything else is
         // refused, and the console error that causes fails the test.
@@ -94,7 +100,7 @@ function browse(name, fn, { updated = hoursAgo(4), drops = DROPS, ignore, ...con
       page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
       const open = async (query = '') => {
         await page.goto(`${origin}/${query}`);
-        await page.locator('#meta-line:not(:empty)').waitFor();
+        await page.locator('#meta-line:not(:empty), #stale:not(:empty)').first().waitFor();
       };
       await fn({ page, open, requests });
       assert.deepEqual(errors.filter((e) => !ignore?.test(e)), []);
@@ -134,9 +140,7 @@ const RAINBOW_PRO_3030 = {
   detail: [
     'rainbow pro frontier: 3000xx · you: 3030xx · 30 blocks to go',
     'rate: ~5.0 blocks/day active · ~3.0 overall',
-    // Pins a suspected bug: 19 Feb to 1 Mar is 10 days. The drop's age is
-    // counted from midnight UTC and rounded, so it gains a day every noon.
-    'last rainbow pro drop: 2026-02-19 (+30) · 11 days ago',
+    'last rainbow pro drop: 2026-02-19 (+30) · 10 days ago',
   ],
   caveat: 'the pack leader (3200xx) is already past your number — waiting on the rainbow pro sweep',
 };
@@ -250,7 +254,7 @@ browse('form errors: each one in turn, and nothing is tracked', async ({ page, o
   assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
 });
 
-const BLACK_MAX_LAST = 'last black max drop: 2026-02-21 (+60) · 9 days ago'; // 8 days: same suspected bug
+const BLACK_MAX_LAST = 'last black max drop: 2026-02-21 (+60) · 8 days ago';
 const BLACK_MAX_RATE = 'rate: ~10.0 blocks/day active · ~6.0 overall';
 const OUTCOMES = {
   'estimate, ahead of the pack': ['3230', 'black-max', {
@@ -383,6 +387,164 @@ browse('theme: follows the browser until the button is used, then is remembered'
   assert.deepEqual(await theme(page), { ...DARK, stored: 'dark' });
 });
 
+browse('the age of the last drop counts whole days, in UTC', async ({ page, open }) => {
+  const ages = {
+    '2026-02-20T20:00Z': 'today', // dated tomorrow: China is ahead of UTC
+    '2026-02-21T00:00Z': 'today',
+    '2026-02-21T23:59Z': 'today',
+    '2026-02-22T00:00Z': '1 day ago',
+    '2026-02-22T23:59Z': '1 day ago',
+    '2026-02-23T00:00Z': '2 days ago',
+    '2026-03-06T23:59Z': '13 days ago',
+    '2026-03-07T00:00Z': 'about 2 weeks ago',
+  };
+  for (const [now, age] of Object.entries(ages)) {
+    await page.clock.setFixedTime(new Date(now));
+    await open('?block=3230&sku=black-max');
+    assert.equal((await eta(page)).detail[2], `last black max drop: 2026-02-21 (+60) · ${age}`, now);
+  }
+});
+
+// ---------- nothing fails in silence ----------
+
+const BROKEN_STORAGE = {
+  blocked: () => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }),
+  full: () => { Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; },
+};
+for (const [state, breakStorage] of Object.entries(BROKEN_STORAGE)) {
+  browse(`storage ${state}: tracking still works`, async ({ page, open }) => {
+    await page.addInitScript(breakStorage);
+    await open();
+    await page.fill('#order-input', '3030');
+    await chip(page, 'pro 12+256gb').click();
+    await chip(page, 'rainbow').click();
+    await track(page);
+    assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+    assert.equal(query(page), '?block=3030&sku=rainbow-pro');
+  });
+}
+
+browse('storage full: an older order does not come back', async ({ page, open }) => {
+  await open();
+  await page.evaluate(() => localStorage.setItem('ayn-thor-tracker', '{"block":2761,"sku":"rainbow-pro"}'));
+  await open();
+  await page.evaluate(BROKEN_STORAGE.full);
+  await page.fill('#order-input', '3030');
+  await track(page);
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  await open();
+  assert.equal(await eta(page), null);
+  assert.deepEqual(await storage(page), {});
+});
+
+// Lets a test ask later whether the page it is looking at was reloaded.
+const mark = (page) => page.evaluate(() => { window.marked = true; });
+const reloaded = (page) => page.evaluate(() => !window.marked);
+
+const good = { updated: hoursAgo(4), drops: DROPS };
+const UNUSABLE_DROPS = [
+  null,
+  drop('2026-02-22', undefined, 3000, 3300),
+  drop('2026-13-01', 'Black Max', 3200, 3300), // a mistyped heading on AYN's page
+  drop('2026-02-31', 'Black Max', 3200, 3300), // Chrome reads this as 3 March
+  drop('2026-02-22', 'Black Max', 'x', 3300),
+  drop('2026-02-22', 'Black Max', 3200, 'x'),
+];
+const BAD_DATA = {
+  'a server error': { status: 500, json: good },
+  'a page that is not JSON': { body: '<!doctype html>' },
+  null: { json: null },
+  'no updated': { json: { drops: DROPS } },
+  'an updated that is not a date': { json: { ...good, updated: 'soon' } },
+  'no drops': { json: { updated: good.updated } },
+  'an empty list of drops': { json: { ...good, drops: [] } },
+  'drops that are not a list': { json: { ...good, drops: { 0: DROPS[0] } } },
+  'only drops that cannot be used': { json: { ...good, drops: UNUSABLE_DROPS } },
+};
+const failures = Object.entries(BAD_DATA).map(([name, response]) => [name, (route) => route.fulfill(response)]);
+failures.push(['no connection', (route) => route.abort()]);
+async function showsFailure({ page, open }) {
+  const message = "couldn't load the shipping data — please try again later.";
+  await open('?block=3030&sku=rainbow-pro');
+  assert.equal(await visible(page, '#stale'), true);
+  assert.equal(await text(page, '#stale'), `# ${message}`);
+  assert.equal(await eta(page), null);
+
+  await mark(page);
+  await page.fill('#order-input', '3030');
+  await track(page);
+  assert.equal(await visible(page, '#form-error'), true);
+  assert.equal(await text(page, '#form-error'), message);
+  assert.equal(await reloaded(page), false);
+  assert.equal(query(page), '?block=3030&sku=rainbow-pro', 'a reload can still find the order');
+}
+for (const [name, answer] of failures) {
+  browse(`data.json fails: ${name}`, showsFailure, { answer, ignore: /Failed to load resource/ });
+}
+
+browse('data.json fails: no answer within 20 seconds', async ({ page, open }) => {
+  await page.addInitScript(() => { // a hundred times faster
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => { window.waited = ms; return timeout(ms / 100); };
+  });
+  await showsFailure({ page, open });
+  assert.equal(await page.evaluate(() => window.waited), 20000);
+}, { answer: () => {} });
+
+browse('drops that cannot be used are left out, and the rest still show', async ({ page, open }) => {
+  await open('?block=3230&sku=black-max');
+  assert.deepEqual(await eta(page), OUTCOMES['estimate, ahead of the pack'][2]);
+  assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
+  assert.equal(await page.locator('#log-wrap tr').count(), 7);
+  assert.equal(await visible(page, '#stale'), false);
+}, { drops: [...DROPS, ...UNUSABLE_DROPS] });
+
+// Types an order and presses Track while data.json is still on its way.
+function browseEarly(name, stored, fn) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  browse(`before the data arrives: ${name}`, async ({ page, open }) => {
+    await page.addInitScript((order) => {
+      if (order) localStorage.setItem('ayn-thor-tracker', order);
+    }, stored);
+    const asked = page.waitForRequest('**/data.json');
+    const opened = open();
+    await asked;
+    await page.focus('#order-input');
+    await page.keyboard.insertText('OD3030058');
+    assert.equal(await page.inputValue('#order-input'), '3030');
+    await mark(page);
+    await track(page);
+    release();
+    await opened;
+    assert.equal(await reloaded(page), false);
+    assert.equal(await page.inputValue('#order-input'), '3030');
+    await fn(page);
+  }, {
+    answer: async (route) => {
+      await held;
+      await route.fulfill({ json: good });
+    },
+  });
+}
+browseEarly('Track asks for the model once there is one to choose', null, async (page) => {
+  assert.equal(await visible(page, '#form-error'), true);
+  assert.equal(await text(page, '#form-error'), 'choose your model');
+  assert.equal(query(page), '');
+});
+browseEarly('Track uses the new number with the stored model', '{"block":2761,"sku":"rainbow-pro"}', async (page) => {
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  assert.equal(query(page), '?block=3030&sku=rainbow-pro');
+});
+
+browse('an order number typed before app.js runs is trimmed too', async ({ page, open }) => {
+  await page.addInitScript(() => document.addEventListener('readystatechange', () => {
+    if (document.readyState === 'interactive') document.querySelector('#order-input').value = 'OD2761058';
+  }));
+  await open();
+  assert.equal(await page.inputValue('#order-input'), '2761');
+});
+
 // ---------- AYN's text is data, never markup ----------
 
 // Every element that the page's own code never makes, and every inline
@@ -428,27 +590,17 @@ for (const sku of HOSTILE_NAMES) {
 }
 
 const IMG = '<img src=x onerror=ran=1>';
-// Chrome's date parser skips text in brackets, so these are valid dates too.
-const hostileDate = (date) => `${date} (${IMG})`;
-
-browse('hostile dates read as plain text', async ({ page, open }) => {
-  await open('?block=3115&sku=foo');
-  assert.deepEqual(
-    await page.locator('#spark-wrap text').allTextContents(),
-    ['3015', hostileDate('2026-02-19'), hostileDate('2026-02-21')],
-  );
-  assert.equal(await page.locator('.log__date').first().textContent(), hostileDate('2026-02-21'));
-  assert.ok((await text(page, '#meta-line')).startsWith(`last drop: ${hostileDate('2026-02-21')}`));
-  assert.deepEqual(await injected(page), CLEAN);
-}, {
-  drops: [...DROPS, drop(hostileDate('2026-02-19'), 'Foo', 2990, 2995), drop(hostileDate('2026-02-21'), 'Foo', 2995, 3015)],
-});
-
-browse('hostile order numbers read as plain text', async ({ page, open }) => {
-  await open();
-  assert.equal(await page.locator('.log__range').first().textContent(), `${IMG}xx → ${IMG}xx`);
-  assert.deepEqual(await injected(page), CLEAN);
-}, {
-  drops: [...DROPS, drop('2026-02-22', 'Foo', IMG, IMG)],
-  ignore: /NaN/, // a frontier that is not a number cannot be drawn
-});
+const HOSTILE_ROWS = {
+  // Chrome's date parser skips text in brackets, so it takes this for a date.
+  'a hostile date': drop(`2026-02-22 (${IMG})`, 'Foo', 3300, 3310),
+  'hostile order numbers': drop('2026-02-22', 'Foo', IMG, IMG),
+};
+for (const [name, row] of Object.entries(HOSTILE_ROWS)) {
+  browse(`a drop with ${name} is left out`, async ({ page, open }) => {
+    await open();
+    assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
+    assert.equal(await page.locator('[role=radio]', { hasText: 'foo' }).count(), 0);
+    assert.equal(await page.locator('.log__range').first().textContent(), '3140xx → 3200xx');
+    assert.deepEqual(await injected(page), CLEAN);
+  }, { drops: [...DROPS, row] });
+}

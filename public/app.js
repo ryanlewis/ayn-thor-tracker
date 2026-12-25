@@ -10,6 +10,7 @@ import {
 
 const STALE_HOURS = 60; // tolerates one missed twice-daily cron run
 const LS_KEY = 'ayn-thor-tracker';
+const NO_DATA = "couldn't load the shipping data — please try again later.";
 
 const $ = (sel) => document.querySelector(sel);
 // Everything from data.json goes through esc() on its way into innerHTML, dates
@@ -126,7 +127,7 @@ function renderEta(drops, sel) {
       `~${fmtDate(r.mid)} <span class="rel">${rel === 'today' ? 'any day now' : `${esc(rel)} away`}</span>` +
       `<span class="range">window: ${fmtDate(r.opt)} → ${fmtDate(r.cons)}</span>`;
     const mv = lastMove(drops, sel.sku);
-    const since = (Date.now() - new Date(mv.date).getTime()) / DAY;
+    const since = Math.floor((Date.now() - new Date(mv.date).getTime()) / DAY);
     $('#eta-detail').textContent =
       `${name} frontier: ${r.frontier}xx · you: ${sel.block}xx · ${r.remaining} blocks to go\n` +
       `rate: ~${r.rActive.toFixed(1)} blocks/day active · ~${r.rOverall.toFixed(1)} overall\n` +
@@ -174,10 +175,13 @@ function renderMeta(data) {
     `last drop: ${dates[dates.length - 1]} · last fetched: ${fetched.toISOString().slice(0, 16).replace('T', ' ')} utc`;
   const staleHours = (Date.now() - fetched.getTime()) / 3600000;
   if (staleHours > STALE_HOURS) {
-    const el = $('#stale');
-    el.textContent = `# data last fetched ${Math.floor(staleHours / 24)}d ago — the updater may be stuck; frontiers may have moved since.`;
-    el.hidden = false;
+    showBanner(`data last fetched ${Math.floor(staleHours / 24)}d ago — the updater may be stuck; frontiers may have moved since.`);
   }
+}
+
+function showBanner(msg) {
+  $('#stale').textContent = `# ${msg}`;
+  $('#stale').hidden = false;
 }
 
 // ---------- state + form ----------
@@ -194,7 +198,13 @@ function readState(skus) {
 }
 
 function writeState(sel) {
-  localStorage.setItem(LS_KEY, JSON.stringify({ block: sel.block, sku: slug(sel.sku) }));
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify({ block: sel.block, sku: slug(sel.sku) }));
+  } catch {
+    // Storage blocked or full. The URL still carries the order; an older one
+    // left in storage would come back on the next visit.
+    try { localStorage.removeItem(LS_KEY); } catch { /* blocked */ }
+  }
   const q = new URLSearchParams();
   q.set('block', sel.block);
   q.set('sku', slug(sel.sku));
@@ -218,7 +228,51 @@ const MODEL_LABELS = new Map([
   ['Max 512', 'max 16+512gb'],
 ]);
 
-const data = await (await fetch('data.json', { cache: 'no-store' })).json();
+// ---------- before the data: the form must behave while it loads ----------
+
+const orderInput = $('#order-input');
+// Privacy: the field only ever holds the 4-digit block — pasting a full
+// "OD2761058" is trimmed to "2761" immediately and the rest is discarded.
+function trimOrder() {
+  const digits = orderInput.value.replace(/\D/g, '').slice(0, 4);
+  if (orderInput.value !== digits) orderInput.value = digits;
+}
+orderInput.addEventListener('input', trimOrder);
+trimOrder(); // whatever was typed before this script ran
+// Track pressed too early is kept, and answered once the data settles.
+let trackPressed = false;
+$('#order-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  trackPressed = true;
+});
+
+// ---------- data ----------
+
+// Date.parse alone is too kind: Chrome reads 2026-09-31 as 1 October.
+const isDay = (s) => Number.isFinite(Date.parse(s)) && fmtDate(new Date(s)) === s;
+const usableDrop = (d) => typeof d?.sku === 'string' && isDay(d.date)
+  && Number.isInteger(d.from) && Number.isInteger(d.to);
+
+// The contents of data.json, or null if there is nothing to show. A drop that
+// cannot be used is left out, as the parser leaves out a line it cannot read.
+async function loadData() {
+  try {
+    const res = await fetch('data.json', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout?.(20000), // older browsers just wait
+    });
+    const { updated, drops } = await res.json();
+    const usable = drops.filter(usableDrop);
+    return res.ok && Number.isFinite(Date.parse(updated)) && usable.length > 0
+      ? { updated, drops: usable }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const loaded = await loadData();
+const data = loaded ?? { drops: [] };
 const skuList = [...frontiers(data.drops).keys()];
 const combos = new Set(skuList.map((s) => {
   const { color, model } = splitSku(s);
@@ -289,27 +343,20 @@ function renderAll() {
   else $('#spark-section').hidden = true;
 }
 
-const orderInput = $('#order-input');
-// Privacy: the field only ever holds the 4-digit block — pasting a full
-// "OD2761058" is trimmed to "2761" immediately and the rest is discarded.
-orderInput.addEventListener('input', () => {
-  const digits = orderInput.value.replace(/\D/g, '').slice(0, 4);
-  if (orderInput.value !== digits) orderInput.value = digits;
-});
-
-if (sel) orderInput.value = String(sel.block);
+if (sel && !orderInput.value) orderInput.value = String(sel.block);
 buildChips();
-renderMeta(data);
+if (loaded) renderMeta(data);
+else showBanner(NO_DATA);
 renderAll();
 
-$('#order-form').addEventListener('submit', (e) => {
-  e.preventDefault();
+function track() {
   const err = $('#form-error');
   err.hidden = true;
   const fail = (msg) => {
     err.textContent = msg;
     err.hidden = false;
   };
+  if (!loaded) return fail(NO_DATA);
   const digits = orderInput.value.replace(/\D/g, '');
   const block = Number(digits);
   if (digits.length !== 4 || block < 1000) {
@@ -321,4 +368,6 @@ $('#order-form').addEventListener('submit', (e) => {
   sel = { block, sku: needsColor ? `${pick.color} ${pick.model}` : pick.model };
   writeState(sel);
   renderAll();
-});
+}
+$('#order-form').addEventListener('submit', track);
+if (trackPressed) track();
