@@ -1,0 +1,383 @@
+// Browser tests: public/ in a real Chromium, pinning what a visitor sees.
+//
+//   npm run test:page                          Chromium from Playwright's cache
+//   BROWSER_CHANNEL=chrome npm run test:page   the installed Chrome (CI)
+//
+// The file name must stay outside node's default test globs: deploy.yml runs a
+// bare `node --test` before anything is installed.
+//
+// Data, clock and network are all fixed: see DROPS, NOW and browse().
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+
+const PUBLIC = new URL('../../public/', import.meta.url);
+const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
+const HOUR = 3600000;
+const NOW = Date.parse('2026-03-01T12:00:00Z');
+const hoursAgo = (h) => new Date(NOW - h * HOUR).toISOString();
+
+const drop = (date, sku, from, to) => ({ date, sku, from, to });
+// Rates come out whole: from 02-01 to the last drop is 20 days, 12 of them
+// active (02-05 to 02-13 is a pause). Rainbow Pro gains 60 blocks (5/day
+// active, 3 overall) and Black Max 120 (10 and 6).
+const DROPS = [
+  drop('2026-01-28', 'Black Lite', 2850, 2950),
+  drop('2026-01-30', 'Black Lite', 2950, 2960),
+  drop('2026-02-01', 'Black Max', 3070, 3080),
+  drop('2026-02-01', 'Rainbow Pro', 2930, 2940),
+  drop('2026-02-03', 'Rainbow Pro', 2940, 2950),
+  drop('2026-02-05', 'Black Max', 3080, 3110),
+  drop('2026-02-13', 'Rainbow Pro', 2950, 2970),
+  drop('2026-02-15', 'Black Max', 3110, 3140),
+  drop('2026-02-15', 'White Max', 3040, 3050), // its only drop: no rate
+  drop('2026-02-17', 'Clear Purple Max 512', 3020, 3030),
+  drop('2026-02-19', 'Jade Pro', 2990, 2995), // not a colour the page knows
+  drop('2026-02-19', 'Rainbow Pro', 2970, 3000),
+  drop('2026-02-21', 'Black Max', 3140, 3200),
+  drop('2026-02-21', 'Jade Pro', 2995, 3015),
+];
+
+let server;
+let origin;
+let browser;
+
+before(async () => {
+  server = createServer(async (req, res) => {
+    const name = new URL(req.url, 'http://localhost').pathname.slice(1) || 'index.html';
+    try {
+      const body = await readFile(new URL(name, PUBLIC));
+      res.writeHead(200, { 'content-type': TYPES[name.split('.').pop()] }).end(body);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+});
+
+after(async () => {
+  await browser?.close();
+  server?.close();
+});
+
+// One test in a fresh browser profile. `open(query)` loads the page and waits
+// for app.js to finish. Any page or console error fails the test.
+function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
+  test(name, async () => {
+    const context = await browser.newContext({
+      timezoneId: 'Pacific/Kiritimati', // UTC+14: a date formatted in local time shows up
+      ...contextOptions,
+    });
+    try {
+      context.setDefaultTimeout(10000);
+      await context.clock.setFixedTime(NOW);
+      const requests = [];
+      await context.route('**', (route) => {
+        const url = route.request().url();
+        // Without our own origin: its random port can hold any four digits.
+        requests.push(url.replace(origin, '') + (route.request().postData() ?? ''));
+        if (url === `${origin}/data.json`) return route.fulfill({ json: { updated, drops: DROPS } });
+        if (url.startsWith(`${origin}/`)) return route.continue();
+        // The stylesheet's web font gets an empty answer. Anything else is
+        // refused, and the console error that causes fails the test.
+        if (url.startsWith('https://fonts.googleapis.com/')) return route.fulfill({ contentType: 'text/css', body: '' });
+        return route.abort();
+      });
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(`page: ${e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+      const open = async (query = '') => {
+        await page.goto(`${origin}/${query}`);
+        await page.locator('#meta-line:not(:empty)').waitFor();
+      };
+      await fn({ page, open, requests });
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+const text = (page, sel) => page.locator(sel).textContent();
+const visible = (page, sel) => page.locator(sel).isVisible();
+const chip = (page, name) => page.getByRole('radio', { name, exact: true });
+const track = (page) => page.getByRole('button', { name: 'track' }).click();
+const checked = (page) => page.locator('[role=radio][aria-checked=true]').allTextContents();
+const disabled = (page) => page.locator('[role=radio]:disabled').allTextContents();
+const query = (page) => new URL(page.url()).search;
+const storage = (page) => page.evaluate(() => ({ ...localStorage }));
+const chartText = (page) => page.locator('#chart-wrap text').allTextContents();
+
+// What the eta box says, or null when it is hidden.
+async function eta(page) {
+  if (!await visible(page, '#eta')) return null;
+  const headline = page.locator('#eta-headline');
+  return {
+    headline: (await headline.evaluate((el) => el.firstChild.textContent)).trim(),
+    rel: (await headline.locator('.rel').allTextContents()).join(),
+    window: (await headline.locator('.range').allTextContents()).join(),
+    detail: (await text(page, '#eta-detail')).split('\n'),
+    caveat: await visible(page, '#eta-caveat') ? await text(page, '#eta-caveat') : null,
+  };
+}
+
+const RAINBOW_PRO_3030 = {
+  headline: '~2026-03-09',
+  rel: '8 days away',
+  window: 'window: 2026-03-07 → 2026-03-11',
+  detail: [
+    'rainbow pro frontier: 3000xx · you: 3030xx · 30 blocks to go',
+    'rate: ~5.0 blocks/day active · ~3.0 overall',
+    // Pins a suspected bug: 19 Feb to 1 Mar is 10 days. The drop's age is
+    // counted from midnight UTC and rounded, so it gains a day every noon.
+    'last rainbow pro drop: 2026-02-19 (+30) · 11 days ago',
+  ],
+  caveat: 'the pack leader (3200xx) is already past your number — waiting on the rainbow pro sweep',
+};
+
+browse('first visit: the pack and the drops, but no order', async ({ page, open }) => {
+  await open();
+  assert.equal(await eta(page), null);
+  assert.equal(await visible(page, '#spark-section'), false);
+  assert.equal(await visible(page, '#form-error'), false);
+  assert.equal(await visible(page, '#stale'), false);
+  assert.equal(await visible(page, '#log-section'), true);
+  assert.equal(await page.inputValue('#order-input'), '');
+  assert.deepEqual(await checked(page), []);
+  assert.deepEqual(await disabled(page), []);
+  assert.equal(query(page), '');
+  assert.deepEqual(await storage(page), {});
+  assert.equal(await text(page, '#meta-line'), 'last drop: 2026-02-21 · last fetched: 2026-03-01 08:00 utc');
+  assert.deepEqual(await chartText(page), [
+    '2900xx', '3000xx', '3100xx', '3200xx',
+    'black max', '3200', 'white max', '3050', 'cp max 512', '3030',
+    'jade pro', '3015', 'rainbow pro', '3000', 'black lite', '2960',
+  ]);
+});
+
+browse('tracking an order: estimate, marker, URL and storage', async ({ page, open }) => {
+  await open();
+  await page.fill('#order-input', '3030');
+  await chip(page, 'pro 12+256gb').click();
+  await chip(page, 'rainbow').click();
+  assert.deepEqual(await checked(page), ['pro 12+256gb', 'rainbow']);
+  assert.equal(await eta(page), null, 'nothing is tracked before the button');
+  await track(page);
+
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  assert.equal(query(page), '?block=3030&sku=rainbow-pro');
+  assert.deepEqual(await storage(page), {
+    'ayn-thor-tracker': '{"block":3030,"sku":"rainbow-pro"}',
+  });
+  const chart = await chartText(page);
+  assert.ok(chart.includes('you: 3030xx'));
+  assert.ok(chart.includes('rainbow pro *'));
+  assert.equal(await visible(page, '#spark-section'), true);
+  assert.equal(await text(page, '#spark-title'), 'rainbow pro over time');
+  assert.deepEqual(await page.locator('#spark-wrap text').allTextContents(), ['3000', '2026-02-01', '2026-02-21']);
+});
+
+browse('reload: the order comes back from the URL alone', async ({ page, open }) => {
+  await open('?block=3030&sku=rainbow-pro');
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  assert.equal(await page.inputValue('#order-input'), '3030');
+  assert.deepEqual(await checked(page), ['pro 12+256gb', 'rainbow']);
+  assert.deepEqual(await storage(page), {}, 'opening a link does not store its order');
+});
+
+browse('reload: the order comes back from storage, and a URL beats it', async ({ page, open }) => {
+  await open();
+  await page.fill('#order-input', '3030');
+  await chip(page, 'pro 12+256gb').click();
+  await chip(page, 'rainbow').click();
+  await track(page);
+
+  await open();
+  assert.equal(query(page), '');
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  assert.equal(await page.inputValue('#order-input'), '3030');
+  assert.deepEqual(await checked(page), ['pro 12+256gb', 'rainbow']);
+
+  await open('?block=3230&sku=black-max');
+  assert.equal(await page.inputValue('#order-input'), '3230');
+  assert.deepEqual(await checked(page), ['max 16+1tb', 'black']);
+});
+
+browse('privacy: a pasted full order number is cut to its block', async ({ page, open, requests }) => {
+  await open();
+  await page.focus('#order-input');
+  await page.keyboard.insertText('OD2761058'); // one input event, as a paste gives
+  assert.equal(await page.inputValue('#order-input'), '2761');
+  await chip(page, 'rainbow').click();
+  await chip(page, 'pro 12+256gb').click();
+  await track(page);
+  assert.equal(query(page), '?block=2761&sku=rainbow-pro');
+  assert.deepEqual(await storage(page), {
+    'ayn-thor-tracker': '{"block":2761,"sku":"rainbow-pro"}',
+  });
+  for (const request of requests) assert.doesNotMatch(request, /2761/);
+});
+
+browse('form errors: each one in turn, and nothing is tracked', async ({ page, open }) => {
+  const digits = 'enter the first 4 digits of your order number (e.g. OD2761058 → 2761)';
+  await open();
+  const failsWith = async (message) => {
+    await page.press('#order-input', 'Enter');
+    assert.equal(await visible(page, '#form-error'), true);
+    assert.equal(await text(page, '#form-error'), message);
+    assert.equal(await eta(page), null);
+    assert.equal(query(page), '');
+    assert.deepEqual(await storage(page), {});
+  };
+  await failsWith(digits);
+  await page.fill('#order-input', '303');
+  await failsWith(digits);
+  await page.fill('#order-input', '0999');
+  await failsWith(digits);
+  await page.fill('#order-input', '3030');
+  await failsWith('choose your model');
+  await chip(page, 'pro 12+256gb').click();
+  await failsWith('choose your color');
+  await chip(page, 'rainbow').click();
+  await page.press('#order-input', 'Enter');
+  assert.equal(await visible(page, '#form-error'), false);
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+});
+
+const BLACK_MAX_LAST = 'last black max drop: 2026-02-21 (+60) · 9 days ago'; // 8 days: same suspected bug
+const BLACK_MAX_RATE = 'rate: ~10.0 blocks/day active · ~6.0 overall';
+const OUTCOMES = {
+  'estimate, ahead of the pack': ['3230', 'black-max', {
+    headline: '~2026-03-05',
+    rel: '4 days away',
+    window: 'window: 2026-03-04 → 2026-03-06',
+    detail: ['black max frontier: 3200xx · you: 3230xx · 30 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    caveat: null,
+  }],
+  'estimate, due within the day': ['3201', 'black-max', {
+    headline: '~2026-03-01',
+    rel: 'any day now',
+    window: 'window: 2026-03-01 → 2026-03-01',
+    detail: ['black max frontier: 3200xx · you: 3201xx · 1 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    caveat: null,
+  }],
+  'already passed, from the frontier block itself': ['3000', 'rainbow-pro', {
+    headline: 'shipped (or imminent)',
+    rel: '',
+    window: '',
+    detail: ['the rainbow pro frontier (3000xx) has passed your block 3000xx. if nothing has arrived, check your order status with ayn.'],
+    caveat: null,
+  }],
+  // Pins a suspected bug: White Max has a drop, listed further down the same
+  // page. What is missing is a second drop to work out a rate from.
+  'no data, for a model with a single drop': ['3100', 'white-max', {
+    headline: 'not enough data',
+    rel: '',
+    window: '',
+    detail: ['no shipping history for white max yet — check back after the next drop.'],
+    caveat: null,
+  }],
+  '250 blocks past the leader is not a long extrapolation': ['3450', 'black-max', {
+    headline: '~2026-04-03',
+    rel: 'about 5 weeks away',
+    window: 'window: 2026-03-26 → 2026-04-12',
+    detail: ['black max frontier: 3200xx · you: 3450xx · 250 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    caveat: null,
+  }],
+  '251 blocks past the leader is': ['3451', 'black-max', {
+    headline: '~2026-04-03',
+    rel: 'about 5 weeks away',
+    window: 'window: 2026-03-26 → 2026-04-12',
+    detail: ['black max frontier: 3200xx · you: 3451xx · 251 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    caveat: 'long extrapolation — the further out, the rougher the guess',
+  }],
+};
+for (const [name, [block, sku, expected]] of Object.entries(OUTCOMES)) {
+  browse(`eta: ${name}`, async ({ page, open }) => {
+    await open(`?block=${block}&sku=${sku}`);
+    assert.deepEqual(await eta(page), expected);
+  });
+}
+
+browse('stale banner: hidden at 60 hours', async ({ page, open }) => {
+  await open();
+  assert.equal(await visible(page, '#stale'), false);
+}, { updated: hoursAgo(60) });
+
+browse('stale banner: shown a minute past 60 hours', async ({ page, open }) => {
+  await open();
+  assert.equal(await visible(page, '#stale'), true);
+  assert.equal(await text(page, '#stale'), '# data last fetched 2d ago — the updater may be stuck; frontiers may have moved since.');
+}, { updated: hoursAgo(60 + 1 / 60) });
+
+browse('latest drops: four newest dates, biggest first, your model starred', async ({ page, open }) => {
+  await open('?block=3030&sku=rainbow-pro');
+  const rows = await page.locator('#log-wrap tr').evaluateAll((trs) => trs.map((tr) => [
+    ...[...tr.cells].map((td) => td.textContent),
+    tr.classList.contains('log__mine'),
+  ]));
+  assert.deepEqual(rows, [
+    ['2026-02-21', 'black max', '3140xx → 3200xx', '+60', false],
+    ['', 'jade pro', '2995xx → 3015xx', '+20', false],
+    ['2026-02-19', 'rainbow pro *', '2970xx → 3000xx', '+30', true],
+    ['', 'jade pro', '2990xx → 2995xx', '+5', false],
+    ['2026-02-17', 'cp max 512', '3020xx → 3030xx', '+10', false],
+    ['2026-02-15', 'black max', '3110xx → 3140xx', '+30', false],
+    ['', 'white max', '3040xx → 3050xx', '+10', false],
+  ]);
+  assert.equal(await text(page, '#pace-line'), 'sweep pace, all models: ~18 blocks/day lately · ~22 long-run');
+});
+
+browse('a model with no known colour needs none, and drops the one picked', async ({ page, open }) => {
+  await open();
+  await page.fill('#order-input', '3115');
+  await chip(page, 'rainbow').click();
+  await chip(page, 'jade pro').click();
+  assert.deepEqual(await checked(page), ['jade pro']);
+  assert.deepEqual(await disabled(page), ['black', 'white', 'rainbow', 'clear purple']);
+  await track(page);
+  assert.equal(query(page), '?block=3115&sku=jade-pro');
+  const { headline, rel } = await eta(page);
+  assert.deepEqual([headline, rel], ['~2026-03-11', '10 days away']);
+});
+
+browse('impossible combinations are disabled, from either side', async ({ page, open }) => {
+  await open();
+  assert.deepEqual(await page.locator('[role=radio]').allTextContents(), [
+    'lite 8+128gb', 'pro 12+256gb', 'max 16+1tb', 'max 16+512gb', 'jade pro',
+    'black', 'white', 'rainbow', 'clear purple',
+  ]);
+  await chip(page, 'max 16+1tb').click();
+  assert.deepEqual(await disabled(page), ['rainbow', 'clear purple']);
+  await chip(page, 'white').click();
+  assert.deepEqual(await disabled(page), ['lite 8+128gb', 'pro 12+256gb', 'max 16+512gb', 'rainbow', 'clear purple']);
+});
+
+const theme = (page) => page.evaluate(() => ({
+  button: document.querySelector('#theme-toggle').textContent,
+  background: getComputedStyle(document.body).backgroundColor,
+  stored: localStorage.getItem('theme'),
+}));
+const LIGHT = { button: 'dark', background: 'rgb(255, 255, 255)' };
+const DARK = { button: 'light', background: 'rgb(10, 10, 10)' };
+
+browse('theme: follows the browser until the button is used, then is remembered', async ({ page, open }) => {
+  await open();
+  assert.deepEqual(await theme(page), { ...LIGHT, stored: null });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  // The page hears about the change on its next frame.
+  await page.locator('#theme-toggle', { hasText: 'light' }).waitFor();
+  assert.deepEqual(await theme(page), { ...DARK, stored: null });
+
+  await page.click('#theme-toggle');
+  assert.deepEqual(await theme(page), { ...LIGHT, stored: 'light' });
+  await open();
+  assert.deepEqual(await theme(page), { ...LIGHT, stored: 'light' });
+  await page.click('#theme-toggle');
+  assert.deepEqual(await theme(page), { ...DARK, stored: 'dark' });
+});
