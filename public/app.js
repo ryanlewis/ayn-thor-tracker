@@ -192,8 +192,9 @@ function renderLog(drops, sel) {
     });
   }
   const pace = packPace(drops);
+  const quiet = quietSince(drops, data.updated);
   $('#pace-line').textContent = pace
-    ? `sweep pace, all models: ~${Math.round(pace.recent)} blocks/day lately · ~${Math.round(pace.overall)} long-run`
+    ? `sweep pace, all models: ~${Math.round(pace.recent)} blocks/day ${quiet ? `up to ${quiet}, nothing since` : 'lately'} · ~${Math.round(pace.overall)} long-run`
     : '';
   const head = ['date', 'model', 'order numbers', 'gain'].map((h) => `<th scope="col"><span class="sr-only">${h}</span></th>`);
   $('#log-wrap').innerHTML = `<table class="log" aria-label="latest drops"><thead><tr>${head.join('')}</tr></thead><tbody>${rows}</tbody></table>`;

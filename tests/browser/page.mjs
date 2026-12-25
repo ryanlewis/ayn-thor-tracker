@@ -352,8 +352,17 @@ browse('latest drops: four newest dates, biggest first, your model starred', asy
     ['2026-02-15', 'black max', '3110xx → 3140xx', '+30', false],
     ['', 'white max', '3040xx → 3050xx', '+10', false],
   ]);
-  assert.equal(await text(page, '#pace-line'), 'sweep pace, all models: ~18 blocks/day lately · ~22 long-run');
 });
+
+browse('sweep pace: the pace before a pause is not called current', async ({ page, open }) => {
+  await open();
+  assert.equal(await text(page, '#pace-line'), 'sweep pace, all models: ~18 blocks/day up to 2026-02-21, nothing since · ~22 long-run');
+});
+
+browse('sweep pace: a pause is not blamed on ayn when it is our updater that stopped', async ({ page, open }) => {
+  await open();
+  assert.equal(await text(page, '#pace-line'), 'sweep pace, all models: ~18 blocks/day lately · ~22 long-run');
+}, { updated: '2026-02-25T23:59:00.000Z' });
 
 browse('a model with no known colour needs none, and drops the one picked', async ({ page, open }) => {
   await open();
