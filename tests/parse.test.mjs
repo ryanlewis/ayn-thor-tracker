@@ -80,8 +80,9 @@ test('every stored drop passes the date checks', () => {
   const stored = JSON.parse(
     readFileSync(new URL('../public/data.json', import.meta.url), 'utf8'),
   );
+  const block = (n) => String(n).padStart(4, '0');
   const html = stored.drops
-    .map((d) => `<p>${d.date.replaceAll('-', '/')}</p><p>AYN Thor ${d.sku}: ${d.from}xx--${d.to}xx</p>`)
+    .map((d) => `<p>${d.date.replaceAll('-', '/')}</p><p>AYN Thor ${d.sku}: ${block(d.from)}xx--${block(d.to)}xx</p>`)
     .join('');
   const { drops, rejected } = parse(html, {
     now: Date.parse(stored.updated),

@@ -20,7 +20,7 @@ The page is a flat list of paragraphs: a `YYYY/M/D` date heading, then lines lik
 
 A wrong date would stay for good, so a Thor row that cannot be read or dated with certainty is left out: an impossible date, one in the future or before the stored history, or a row below a line that may be a date but is not a clear heading. Each one is a warning on the workflow run.
 
-The first time such a row turns up, the run also fails and sends an alert, after the good rows are committed and deployed. `scripts/refused-rows.json` lists the refused rows now on the page, so each alerts once. The fetch rewrites it: do not edit it by hand, and do not commit it from a local `npm run fetch`, or that row will never alert.
+The first time such a row turns up, the run also fails and sends an alert, after the good rows are committed and deployed. Once the alert is accepted, the row goes into `scripts/refused-rows.json` and does not alert again; an alert that is not accepted is sent again by the next run. The jobs keep that file up to date: do not add rows by hand, or they never alert.
 
 ### Metrics
 

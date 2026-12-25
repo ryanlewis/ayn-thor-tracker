@@ -18,7 +18,7 @@ const GOOD = '<p>2026/12/8</p><p>AYN Thor Black Max: 3284xx--3300xx</p>';
 const BAD = '<p>2026/1/5</p><p>AYN Thor Black Max: 3300xx--3310xx</p>';
 
 // Run one update against a page body or a fetch stub.
-async function run(t, page, { data = serialiseData('2026-12-24T07:23:00.000Z', STORED), seen = '[]\n', ...opts } = {}) {
+async function run(t, page, { data = serialiseData('2026-12-24T07:23:00.000Z', STORED), seen = '{}\n', ...opts } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'thor-'));
   t.after(() => rmSync(dir, { recursive: true }));
   const dataPath = join(dir, 'data.json');
@@ -31,11 +31,11 @@ async function run(t, page, { data = serialiseData('2026-12-24T07:23:00.000Z', S
   const error = t.mock.method(console, 'error', (s) => err.push(s));
   try {
     const fetchPage = typeof page === 'string' ? async () => new Response(page) : page;
-    const code = await update({ fetchPage, dataPath, refusedPath, now: NOW, ...opts });
+    const code = await update({ fetchPage, dataPath, refusedPath, tempDir: dir, now: NOW, ...opts });
     const list = readFileSync(refusedPath, 'utf8');
     // The list of refused rows changes only along with the data.
     if (code !== 0) assert.equal(list, seen);
-    return { code, out, err, list, before: data, after: readFileSync(dataPath, 'utf8') };
+    return { code, out, err, dir, list, before: data, after: readFileSync(dataPath, 'utf8') };
   } catch (thrown) {
     return { thrown, before: data, after: readFileSync(dataPath, 'utf8') };
   } finally {
@@ -60,15 +60,18 @@ test('good rows are merged and written, bad ones only warned about', async (t) =
   );
 });
 
-test('the list holds the refused rows now on the page, each once, and heals itself', async (t) => {
+test('the list loses rows that left the page, gains none, and heals itself', async (t) => {
   const line = 'AYN Thor Black Max: 3300xx--3310xx';
-  const list = `[\n  "${line}"\n]\n`;
-  assert.equal((await run(t, GOOD, { seen: list })).list, '[]\n');
-  assert.equal((await run(t, BAD + BAD + GOOD)).list, list);
-  for (const seen of ['', '{"a":', '5']) {
+  const list = (n) => `{\n  "${line}": ${n}\n}\n`;
+  assert.equal((await run(t, GOOD, { seen: list(1) })).list, '{}\n');
+  assert.equal((await run(t, BAD + BAD + GOOD, { seen: list(3) })).list, list(2));
+  assert.equal((await run(t, BAD + BAD + GOOD, { seen: list(1) })).list, list(1));
+  // new rows are left for update.yml to add once the alert is out
+  for (const seen of ['{}', '', '{"a":', '5', 'null', `["${line}"]`, list('"x"')]) {
     const r = await run(t, BAD + GOOD, { seen });
     assert.equal(r.code, 0);
-    assert.equal(r.list, list);
+    assert.equal(r.list, '{}\n');
+    assert.deepEqual(JSON.parse(readFileSync(join(r.dir, 'refused-rows.new.json'), 'utf8')), { [line]: 1 });
   }
 });
 

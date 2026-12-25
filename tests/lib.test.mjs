@@ -1,13 +1,14 @@
 // Unit tests for the human-framing helpers in lib.js (humanizeDays,
 // lastMove, dropLog, packPace). Fixture-based, plus a smoke pass over the
-// real data.json to keep them honest against live shapes.
+// frozen snapshot of real data. Not public/data.json: a new drop from AYN must
+// not be able to fail a test and so block the deploy.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { humanizeDays, lastMove, dropLog, packPace } from '../public/lib.js';
 
 const seed = JSON.parse(
-  readFileSync(new URL('../public/data.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('./fixtures/data-2026-08-15.json', import.meta.url), 'utf8'),
 ).drops;
 
 // Two SKUs, one whole-line pause (01-03 → 01-10 is a 7-day gap > GAP_DAYS).
@@ -65,7 +66,7 @@ test('packPace: republished overlapping slices do not double-count', () => {
   assert.equal(packPace(over).overall, (170 - 100) / 2); // frontier gain, not 50+70
 });
 
-test('smoke: real data.json shapes', () => {
+test('smoke: real data shapes', () => {
   const pace = packPace(seed);
   assert.ok(pace.recent > 0 && Number.isFinite(pace.recent));
   assert.ok(pace.overall > 0 && Number.isFinite(pace.overall));

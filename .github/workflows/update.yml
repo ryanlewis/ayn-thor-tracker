@@ -20,6 +20,8 @@ jobs:
     environment: cloudflare
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main # a re-run must not work from the commit it first ran on
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.1
@@ -59,8 +61,11 @@ jobs:
             exit 1
           fi
       # The row text comes from AYN's page: it reaches curl in a file, never
-      # through the shell. If alert.mjs cannot run, a fixed text goes out.
+      # through the shell. If alert.mjs cannot run, a fixed text goes out. No
+      # retry: hubbub may have taken a message that timed out, and a bad row it
+      # did not take is still new in the next run.
       - name: Alert hubbub on failure
+        id: alert
         if: failure()
         env:
           HUBBUB_KEY: ${{ secrets.HUBBUB_ALERT_KEY }}
@@ -69,12 +74,32 @@ jobs:
           INSTALL: ${{ steps.install.outcome }}
           DEPLOY: ${{ steps.deploy.outcome }}
         run: |
-          [ -n "$HUBBUB_KEY" ] || exit 0
           alert="$RUNNER_TEMP/alert.json"
-          node scripts/alert.mjs > "$alert" ||
+          names_rows=true
+          node scripts/alert.mjs > "$alert" || {
+            names_rows=false
             echo '{"title":"ayn-thor-tracker update failed","message":"The job failed and could not say why. https://github.com/ryanlewis/ayn-thor-tracker/actions","priority":"high"}' > "$alert"
-          curl -fsS -m 10 --retry 3 \
+          }
+          if [ -z "$HUBBUB_KEY" ]; then
+            printf '::warning::Not sent, no HUBBUB_ALERT_KEY: '
+            cat "$alert"
+            exit 0
+          fi
+          status=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $HUBBUB_KEY" \
             -H "Content-Type: application/json" \
             --data-binary "@$alert" \
-            https://notify.rlew.io/v1/notify || true
+            https://notify.rlew.io/v1/notify) || true
+          case "$status" in
+            2??) echo "names_rows=$names_rows" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::warning::hubbub did not take the alert (HTTP $status)" ;;
+          esac
+      # Only now are the rows known to have been reported. If this fails, the
+      # next run alerts again: better twice than never.
+      - name: List the bad rows alerted about
+        if: failure() && steps.commit.outcome == 'success' && steps.alert.outputs.names_rows == 'true'
+        run: |
+          [ -e "$RUNNER_TEMP/refused-rows.new.json" ] || exit 0
+          cp "$RUNNER_TEMP/refused-rows.new.json" scripts/refused-rows.json
+          git commit -m "data: list bad rows alerted about" scripts/refused-rows.json
+          git push

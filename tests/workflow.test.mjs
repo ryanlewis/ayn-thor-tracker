@@ -53,7 +53,7 @@ function setup(t) {
   const bin = join(dir, 'bin');
   const remote = join(dir, 'remote.git');
   mkdirSync(bin);
-  for (const tool of ['git', 'bash', 'date']) {
+  for (const tool of ['git', 'bash', 'date', 'cat', 'cp']) {
     const found = process.env.PATH.split(delimiter).map((p) => join(p, tool)).find(existsSync);
     symlinkSync(found, join(bin, tool));
   }
@@ -63,7 +63,10 @@ function setup(t) {
   for (const tool of ['npm', 'npx', 'curl']) {
     writeFileSync(join(bin, tool), `#!/bin/bash
 echo "${tool} $* | key:\${HUBBUB_KEY:+seen} | $(git --git-dir=${remote} log -1 --format=%s main)" >> "${dir}/calls"
-if [ ${tool} = curl ]; then for a; do case $a in @*) echo "$(<"\${a#@}")" >> "${dir}/alerts";; esac; done; fi
+if [ ${tool} = curl ]; then
+  for a; do case $a in @*) echo "$(<"\${a#@}")" >> "${dir}/alerts";; esac; done
+  printf %s "\${HTTP:-200}"
+fi
 [ "$FAIL" != ${tool} ]
 `);
     chmodSync(join(bin, tool), 0o755);
@@ -82,8 +85,9 @@ globalThis.fetch = async () => {
   const seed = join(dir, 'seed');
   cpSync(join(REPO, 'scripts'), join(seed, 'scripts'), { recursive: true });
   mkdirSync(join(seed, 'public'));
-  copyFileSync(join(REPO, 'public/data.json'), join(seed, 'public/data.json'));
-  writeFileSync(join(seed, 'scripts/refused-rows.json'), '[]\n');
+  // Frozen data: a new drop from AYN must not be able to fail these tests.
+  copyFileSync(join(REPO, 'tests/fixtures/data-2026-08-15.json'), join(seed, 'public/data.json'));
+  writeFileSync(join(seed, 'scripts/refused-rows.json'), '{}\n');
   copyFileSync(join(REPO, 'package.json'), join(seed, 'package.json'));
   git('init', '-q', '--bare', '-b', 'main', remote);
   git('init', '-q', '-b', 'main', seed);
@@ -93,16 +97,25 @@ globalThis.fetch = async () => {
 
   let runs = 0;
   const onRemote = (path) => git(`--git-dir=${remote}`, 'show', `main:${path}`);
-  // One run of the job in a fresh checkout. `fail` breaks one tool.
-  function runJob(page, { fail = '', vars = VARS, steps = readSteps(WORKFLOW) } = {}) {
+  const head = () => git(`--git-dir=${remote}`, 'rev-parse', 'main');
+  // One run of the job in a fresh checkout. `fail` breaks one tool, `http` is
+  // hubbub's answer, `sha` the commit the run was started for.
+  function runJob(
+    page,
+    { fail = '', http = '200', sha = head(), vars = VARS, secrets = SECRETS, steps = readSteps(WORKFLOW) } = {},
+  ) {
     const work = join(dir, `run${++runs}`);
     const temp = join(dir, `temp${runs}`);
     mkdirSync(temp);
     git('clone', '-q', remote, work);
+    // Like actions/checkout: that commit, unless told a branch.
+    const checkout = steps.find((s) => s.uses?.startsWith('actions/checkout@'));
+    if (checkout.with?.ref !== 'main') git('-C', work, 'checkout', '-q', '-B', 'main', sha);
     writeFileSync(join(dir, 'page.html'), page);
     for (const file of ['calls', 'alerts']) writeFileSync(join(dir, file), '');
-    if (fail === 'push') {
-      writeFileSync(join(remote, 'hooks/pre-receive'), '#!/bin/bash\nexit 1\n');
+    if (fail === 'push') { // the first push only: a later one must not slip through
+      const tried = join(temp, 'push-tried');
+      writeFileSync(join(remote, 'hooks/pre-receive'), `#!/bin/bash\n[ -e "${tried}" ] || { : > "${tried}"; exit 1; }\n`);
       chmodSync(join(remote, 'hooks/pre-receive'), 0o755);
     } else rmSync(join(remote, 'hooks/pre-receive'), { force: true });
 
@@ -114,10 +127,10 @@ globalThis.fetch = async () => {
       const steps = new Proxy(outcomes, { get: (all, id) => all[id] ?? { outputs: {} } });
       const f = new Function('steps', 'vars', 'secrets', 'failure', 'success', `return (${expression})`);
       const string = (o) => new Proxy(o, { get: (all, name) => all[name] ?? '' });
-      return f(steps, string(vars), string(SECRETS), () => !ok, () => ok);
+      return f(steps, string(vars), string(secrets), () => !ok, () => ok);
     };
     for (const step of steps) {
-      if (step.uses) continue; // checkout and setup-node: done above
+      if (step.uses) continue; // the checkout is done above, node is there
       const condition = step.if ?? 'success()';
       const run = evaluate(/\b(failure|success|always)\(\)/.test(condition) ? condition : `success() && (${condition})`);
       const outputs = {};
@@ -131,7 +144,7 @@ globalThis.fetch = async () => {
         );
         const r = spawnSync(join(bin, 'bash'), ['-e', join(temp, 'step.sh')], {
           cwd: work, encoding: 'utf8',
-          env: { ...env, FAIL: fail, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...stepEnv },
+          env: { ...env, FAIL: fail, HTTP: http, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...stepEnv },
         });
         for (const l of readFileSync(output, 'utf8').split('\n').filter(Boolean)) {
           outputs[l.slice(0, l.indexOf('='))] = l.slice(l.indexOf('=') + 1);
@@ -148,10 +161,12 @@ globalThis.fetch = async () => {
     const read = (file) => readFileSync(join(dir, file), 'utf8').split('\n').filter(Boolean);
     return { ok, failedStep, ran, calls: read('calls'), alerts: read('alerts').map((a) => JSON.parse(a)) };
   }
-  return { runJob, onRemote };
+  return { runJob, onRemote, head };
 }
 
-const FAIL_STEP = 'Fail on a new bad row in AYN\'s data';
+const FAIL_STEP = "Fail on a new bad row in AYN's data";
+const ALERT_STEP = 'Alert hubbub on failure';
+const LIST_STEP = 'List the bad rows alerted about';
 const RUN_URL = 'https://github.com/ryanlewis/ayn-thor-tracker/actions/runs/42';
 
 test('a bad row: good rows are committed and deployed, then the job fails, once', (t) => {
@@ -161,16 +176,17 @@ test('a bad row: good rows are committed and deployed, then the job fails, once'
 
   assert.match(onRemote('public/data.json'), /"date":"2026-12-05","sku":"Black Lite","from":3397,"to":3499/);
   assert.doesNotMatch(onRemote('public/data.json'), /3480/);
-  assert.deepEqual(JSON.parse(onRemote('scripts/refused-rows.json')), [BAD_ROW]);
   // The deploy saw the data commit on the remote, and came before the failure.
   assert.equal(first.calls.length, 3);
-  assert.match(first.calls[0], /^npm ci --ignore-scripts \| key: \| data: /);
-  assert.match(first.calls[1], /^npx cf deploy \| key: \| data: /);
-  assert.match(first.calls[2], /^curl .*https:\/\/notify\.rlew\.io\/v1\/notify \| key:seen \| data: /);
+  assert.match(first.calls[0], /^npm ci --ignore-scripts \| key: \| data: \S+ fetch$/);
+  assert.match(first.calls[1], /^npx cf deploy \| key: \| data: \S+ fetch$/);
+  // The row was not on the list yet when the alert went out.
+  assert.match(first.calls[2], /^curl .*https:\/\/notify\.rlew\.io\/v1\/notify \| key:seen \| data: \S+ fetch$/);
   assert.deepEqual(first.ran.map((s) => `${s.name}: ${s.outcome}`), [
     'Fetch and merge: success', 'Commit if changed: success', 'Install: success', 'Deploy to Cloudflare: success',
-    `${FAIL_STEP}: failure`, 'Alert hubbub on failure: success',
+    `${FAIL_STEP}: failure`, `${ALERT_STEP}: success`, `${LIST_STEP}: success`,
   ]);
+  assert.deepEqual(JSON.parse(onRemote('scripts/refused-rows.json')), { [BAD_ROW]: 1 });
   assert.deepEqual(first.alerts, [{
     title: "AYN's data has a bad Thor row",
     message: `The update worked: every good row is saved and on the site. This row on AYN's dashboard could not be used, so it was left out:
@@ -196,7 +212,7 @@ test('no bad row: green and silent', (t) => {
   const r = runJob(pageWith(GOOD));
   assert.equal(r.ok, true);
   assert.deepEqual(r.alerts, []);
-  assert.equal(onRemote('scripts/refused-rows.json'), '[]');
+  assert.equal(onRemote('scripts/refused-rows.json'), '{}');
 });
 
 test('a row alerts once, whatever happens around it', (t) => {
@@ -212,10 +228,10 @@ test('a row alerts once, whatever happens around it', (t) => {
   assert.equal(two.failedStep, FAIL_STEP);
   assert.match(two.alerts[0].message, /3410xx--3500xx/);
   assert.doesNotMatch(two.alerts[0].message, /3190xx/);
-  assert.deepEqual(seen(), [BAD_ROW, other]);
+  assert.deepEqual(seen(), { [BAD_ROW]: 1, [other]: 1 });
   // corrected: published, and off the list
   assert.equal(runJob(pageWith(row('2026/12/05', BAD))).ok, true);
-  assert.deepEqual(seen(), []);
+  assert.deepEqual(seen(), {});
   assert.match(onRemote('public/data.json'), /"sku":"White Max 512","from":3190,"to":3480/);
   // bad again later: that is news
   assert.equal(runJob(pageWith(row('2026/1/5', BAD))).alerts.length, 1);
@@ -224,7 +240,7 @@ test('a row alerts once, whatever happens around it', (t) => {
 test('several new rows: the first three and the count', (t) => {
   const { runJob } = setup(t);
   const rows = [1, 2, 3, 4, 5].map((n) => `<p>AYN Thor Black Max: 35${n}0xx--35${n}5xx</p>`).join('');
-  const { alerts: [alert] } = runJob(pageWith('<p>2026/1/5</p>', rows, rows));
+  const { alerts: [alert] } = runJob(pageWith('<p>2026/1/5</p>', rows));
   assert.equal(alert.title, "AYN's data has 5 bad Thor rows");
   assert.match(alert.message, /3510xx[^]*3520xx[^]*3530xx[^]*and 2 more/);
   assert.doesNotMatch(alert.message, /3540xx/);
@@ -250,12 +266,14 @@ test('a failed deploy has its own alert, which still names the bad row', (t) => 
 test('a failed push alerts, and the bad row alerts again next time', (t) => {
   const { runJob, onRemote } = setup(t);
   const page = pageWith(row('2026/1/5', BAD));
+  const before = onRemote('public/data.json');
   const r = runJob(page, { fail: 'push' });
   assert.equal(r.failedStep, 'Commit if changed');
   assert.match(r.alerts[0].message, /^The new data could not be committed and pushed/);
   assert.ok(r.alerts[0].message.includes(BAD_ROW));
   assert.equal(r.calls.length, 1); // the alert, no deploy
-  assert.equal(onRemote('scripts/refused-rows.json'), '[]');
+  assert.equal(onRemote('public/data.json'), before);
+  assert.equal(onRemote('scripts/refused-rows.json'), '{}');
   assert.equal(runJob(page).failedStep, FAIL_STEP);
 });
 
@@ -271,6 +289,7 @@ test('nothing usable on the page: every run says so and names a refused row', (t
   }
   assert.doesNotMatch(runJob('<p>Sold out</p>').alerts[0].message, /left out/);
   assert.equal(onRemote('public/data.json'), before);
+  assert.equal(onRemote('scripts/refused-rows.json'), '{}');
 });
 
 test('a failed fetch, or a script that dies, has an alert that fits', (t) => {
@@ -291,12 +310,82 @@ test('a failed fetch, or a script that dies, has an alert that fits', (t) => {
   const [alert] = runJob('', { steps: broken('Fetch and merge', 'git rm -rqf scripts; exit 1') }).alerts;
   assert.equal(alert.title, 'ayn-thor-tracker update failed');
   assert.match(alert.message, /^The job failed and could not say why\. /);
+  // that fixed text names no row, so the row stays new
+  const page = pageWith(row('2026/1/5', BAD));
+  const mute = readSteps(WORKFLOW).map((s) => (s.name === FAIL_STEP ? { ...s, run: `git rm -qf scripts/alert.mjs\n${s.run}` } : s));
+  assert.match(runJob(page, { steps: mute }).alerts[0].message, /^The job failed and could not say why/);
+  assert.ok(runJob(page).alerts[0].message.includes(BAD_ROW));
 });
 
-test('an alert that cannot be sent leaves the job red for the same reason', (t) => {
-  const r = setup(t).runJob(pageWith(row('2026/1/5', BAD)), { fail: 'curl' });
+test('an alert hubbub did not take is sent again next time', (t) => {
+  const page = pageWith(row('2026/1/5', BAD));
+  for (const down of [{ fail: 'curl', http: '000' }, { http: '502' }, { http: '401' }, { http: '302' }]) {
+    const { runJob, onRemote } = setup(t);
+    const r = runJob(page, down);
+    assert.equal(r.failedStep, FAIL_STEP); // red for the reason it had
+    assert.equal(r.ran.at(-1).name, ALERT_STEP);
+    assert.equal(r.ran.at(-1).outcome, 'success');
+    assert.equal(r.calls.filter((c) => c.startsWith('curl')).length, 1);
+    assert.equal(onRemote('scripts/refused-rows.json'), '{}');
+    const second = runJob(page, { http: '202' });
+    assert.equal(second.failedStep, FAIL_STEP);
+    assert.ok(second.alerts[0].message.includes(BAD_ROW));
+    const third = runJob(page);
+    assert.equal(third.ok, true);
+    assert.deepEqual(third.alerts, []);
+  }
+});
+
+test('a list that cannot be saved means one more alert, never a lost one', (t) => {
+  const { runJob } = setup(t);
+  const page = pageWith(row('2026/1/5', BAD));
+  // as when somebody pushes to main while the job runs
+  const steps = readSteps(WORKFLOW).map((s) => (s.name === LIST_STEP ? { ...s, run: `git remote remove origin\n${s.run}` } : s));
+  const r = runJob(page, { steps });
   assert.equal(r.failedStep, FAIL_STEP);
-  assert.equal(r.ran.at(-1).outcome, 'success');
+  assert.equal(r.ran.at(-1).outcome, 'failure');
+  assert.equal(runJob(page).alerts.length, 1);
+  assert.equal(runJob(page).ok, true);
+});
+
+test('with no key the alert is in the log and the row stays new', (t) => {
+  const { runJob } = setup(t);
+  const page = pageWith(row('2026/1/5', `${BAD} ##[error]`));
+  for (let i = 0; i < 2; i++) {
+    const r = runJob(page, { secrets: {} });
+    assert.equal(r.failedStep, FAIL_STEP);
+    assert.equal(r.ran.at(-1).name, ALERT_STEP);
+    assert.ok(!r.calls.some((c) => c.startsWith('curl')));
+    // one line, which GitHub reads as this warning and nothing else
+    assert.match(r.ran.at(-1).stdout, /^::warning::Not sent, no HUBBUB_ALERT_KEY: \{.*3190xx--3480xx.*\}\n$/);
+  }
+  assert.equal(runJob(page).alerts.length, 1);
+});
+
+test('the same row text on a second day is another bad row', (t) => {
+  const { runJob, onRemote } = setup(t);
+  const typo = 'AYN Thor White Max: 3284xx--33xx';
+  const one = pageWith(row('2026/12/05', typo));
+  const two = pageWith(row('2026/12/05', typo), row('2026/12/06', typo));
+  assert.equal(runJob(one).alerts.length, 1);
+  assert.equal(runJob(two).alerts[0].title, "AYN's data has a bad Thor row");
+  assert.equal(runJob(two).ok, true);
+  assert.deepEqual(JSON.parse(onRemote('scripts/refused-rows.json')), { [typo]: 2 });
+  // one leaves the page, and a later one is news again
+  assert.equal(runJob(one).ok, true);
+  assert.deepEqual(JSON.parse(onRemote('scripts/refused-rows.json')), { [typo]: 1 });
+  assert.equal(runJob(two).alerts.length, 1);
+  assert.equal(setup(t).runJob(two).alerts[0].title, "AYN's data has 2 bad Thor rows");
+});
+
+test('re-running a failed job works on main as it is now', (t) => {
+  const { runJob, head } = setup(t);
+  const page = pageWith(row('2026/1/5', BAD));
+  const sha = head();
+  assert.equal(runJob(page, { sha }).failedStep, FAIL_STEP);
+  const again = runJob(page, { sha });
+  assert.equal(again.ok, true);
+  assert.deepEqual(again.alerts, []);
 });
 
 test('without a Cloudflare account the alert does not claim a deploy', (t) => {
@@ -322,7 +411,7 @@ test('hostile row text stays text, within what hubbub accepts', (t) => {
 test('no script in the workflow holds an expression, and only the alert has the key', () => {
   for (const step of readSteps(WORKFLOW).filter((s) => s.run)) {
     assert.doesNotMatch(step.run, /\$\{\{/, step.name);
-    assert.equal(JSON.stringify(step.env).includes('HUBBUB'), step.name === 'Alert hubbub on failure', step.name);
+    assert.equal(JSON.stringify(step.env).includes('HUBBUB'), step.name === ALERT_STEP, step.name);
   }
   assert.equal(WORKFLOW.match(/secrets\.HUBBUB_ALERT_KEY/g).length, 1);
 });

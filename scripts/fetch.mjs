@@ -4,7 +4,7 @@
 // changed?). data.json is left untouched on any non-zero exit so the site
 // keeps serving the last good history. Thor rows we cannot read or date are
 // left out, each with a GitHub Actions warning. refused-rows.json lists the ones
-// now on the page, so that update.yml alerts about each only once.
+// update.yml has alerted about, so that each alerts only once.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { htmlToLines, parseDrops, mergeDrops, serialiseData } from './parse.mjs';
 
@@ -23,37 +23,48 @@ export function warningLine(message) {
   return `::warning::${text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`;
 }
 
-// The refused rows, each once. A row is known by its own text, not by the reason:
-// that quotes the line above it, which can change.
-function uniqueRows(rejected) {
-  const rows = new Map();
-  for (const { line, reason } of rejected) {
-    const key = [...line].slice(0, ROW_KEY_MAX).join('');
-    if (!rows.has(key)) rows.set(key, { line: key, reason });
-  }
-  return [...rows.values()];
-}
+// A refused row is known by its own text, not by the reason: that quotes the
+// line above it, which can change. Capped, as the list is stored.
+const rowKey = (line) => [...line].slice(0, ROW_KEY_MAX).join('');
 
-// The rows already alerted about. A broken list must not hold back good rows.
+// How often each row was already alerted about. A broken list must not hold back
+// good rows.
 function readSeen(path) {
   try {
-    return new Set(JSON.parse(readFileSync(path, 'utf8')));
+    return new Map(Object.entries(JSON.parse(readFileSync(path, 'utf8'))));
   } catch {
-    return new Set();
+    return new Map();
   }
 }
+
+// Sort the refused rows out against the list. The same text can be a row of two
+// days, so rows are counted. New ones are at the end: AYN adds to the bottom.
+function compareWithSeen(rejected, seen) {
+  const now = Map.groupBy(rejected, ({ line }) => rowKey(line));
+  const still = new Map(); // the list, without what left the page
+  const unseen = [];
+  for (const [key, rows] of now) {
+    const known = Math.min(seen.get(key), rows.length) || 0;
+    if (known > 0) still.set(key, known);
+    unseen.push(...rows.slice(known).map(({ reason }) => ({ line: key, reason })));
+  }
+  return { still, unseen, now: new Map([...now].map(([key, rows]) => [key, rows.length])) };
+}
+
+const writeList = (path, counts) =>
+  writeFileSync(path, `${JSON.stringify(Object.fromEntries(counts), null, 2)}\n`);
 
 // One whole update. Returns the exit code; the options are for the tests.
 export async function update({
   fetchPage = fetch,
   dataPath = DATA_PATH,
   refusedPath = REFUSED_PATH,
-  reportPath, // where to leave what alert.mjs should say, if anything
+  tempDir, // where to leave files for the later steps of update.yml, if any
   now = Date.now(),
   timeoutMs = TIMEOUT_MS,
 } = {}) {
   const report = (problem, rows) => {
-    if (reportPath) writeFileSync(reportPath, JSON.stringify({ problem, rows }));
+    if (tempDir) writeFileSync(`${tempDir}/update-report.json`, JSON.stringify({ problem, rows }));
   };
   let html;
   try {
@@ -76,10 +87,9 @@ export async function update({
   for (const { line, reason } of rejected) {
     console.log(warningLine(`Thor row not published: ${line} (${reason})`));
   }
-  const refused = uniqueRows(rejected);
   if (drops.length === 0) {
     console.error('parsed zero drops — page format may have changed; keeping last good data.json');
-    report("No Thor row on AYN's dashboard could be used, so nothing was updated. The page may have changed.", refused);
+    report("No Thor row on AYN's dashboard could be used, so nothing was updated. The page may have changed.", rejected);
     return 2;
   }
 
@@ -89,14 +99,15 @@ export async function update({
   );
   writeFileSync(dataPath, serialiseData(new Date(now).toISOString(), merged));
 
-  const seen = readSeen(refusedPath);
-  const unseen = refused.filter((r) => !seen.has(r.line));
-  if (unseen.length > 0) report(undefined, unseen);
-  writeFileSync(refusedPath, `${JSON.stringify(refused.map((r) => r.line), null, 2)}\n`);
+  // New rows go on the list only once the alert is out, so none is missed.
+  const { still, unseen, now: onPage } = compareWithSeen(rejected, readSeen(refusedPath));
+  writeList(refusedPath, still);
+  if (unseen.length > 0) {
+    report(undefined, unseen);
+    if (tempDir) writeList(`${tempDir}/refused-rows.new.json`, onPage);
+  }
   return 0;
 }
 
-if (import.meta.main) {
-  const temp = process.env.RUNNER_TEMP; // set by GitHub Actions
-  process.exit(await update({ reportPath: temp && `${temp}/update-report.json` }));
-}
+// GitHub Actions sets RUNNER_TEMP.
+if (import.meta.main) process.exit(await update({ tempDir: process.env.RUNNER_TEMP }));
