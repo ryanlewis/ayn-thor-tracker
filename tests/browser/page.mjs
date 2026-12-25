@@ -40,6 +40,14 @@ const DROPS = [
   drop('2026-02-21', 'Jade Pro', 2995, 3015),
 ];
 
+// The same, plus two models that tie every colour to every other: Rainbow and
+// Clear Purple each come in one model above, which cuts them off from the rest.
+const LINKED = [
+  ...DROPS,
+  drop('2026-02-17', 'Black Max 512', 2950, 2960),
+  drop('2026-02-17', 'Black Pro', 2950, 2960),
+];
+
 let server;
 let origin;
 let browser;
@@ -114,8 +122,9 @@ const text = (page, sel) => page.locator(sel).textContent();
 const visible = (page, sel) => page.locator(sel).isVisible();
 const chip = (page, name) => page.getByRole('radio', { name, exact: true });
 const track = (page) => page.getByRole('button', { name: 'track' }).click();
-const checked = (page) => page.locator('[role=radio][aria-checked=true]').allTextContents();
-const disabled = (page) => page.locator('[role=radio]:disabled').allTextContents();
+const names = (radios) => radios.evaluateAll((els) => els.map((el) => el.labels[0].textContent));
+const checked = (page) => names(page.getByRole('radio', { checked: true }));
+const disabled = (page) => names(page.getByRole('radio', { disabled: true }));
 const query = (page) => new URL(page.url()).search;
 const storage = (page) => page.evaluate(() => ({ ...localStorage }));
 const chartText = (page) => page.locator('#chart-wrap text').allTextContents();
@@ -322,7 +331,7 @@ browse('stale banner: shown a minute past 60 hours', async ({ page, open }) => {
 
 browse('latest drops: four newest dates, biggest first, your model starred', async ({ page, open }) => {
   await open('?block=3030&sku=rainbow-pro');
-  const rows = await page.locator('#log-wrap tr').evaluateAll((trs) => trs.map((tr) => [
+  const rows = await page.locator('#log-wrap tbody tr').evaluateAll((trs) => trs.map((tr) => [
     ...[...tr.cells].map((td) => td.textContent),
     tr.classList.contains('log__mine'),
   ]));
@@ -353,7 +362,7 @@ browse('a model with no known colour needs none, and drops the one picked', asyn
 
 browse('impossible combinations are disabled, from either side', async ({ page, open }) => {
   await open();
-  assert.deepEqual(await page.locator('[role=radio]').allTextContents(), [
+  assert.deepEqual(await names(page.getByRole('radio')), [
     'lite 8+128gb', 'pro 12+256gb', 'max 16+1tb', 'max 16+512gb', 'jade pro',
     'black', 'white', 'rainbow', 'clear purple',
   ]);
@@ -361,6 +370,14 @@ browse('impossible combinations are disabled, from either side', async ({ page, 
   assert.deepEqual(await disabled(page), ['rainbow', 'clear purple']);
   await chip(page, 'white').click();
   assert.deepEqual(await disabled(page), ['lite 8+128gb', 'pro 12+256gb', 'max 16+512gb', 'rainbow', 'clear purple']);
+}, { drops: LINKED });
+
+browse('a pair cut off from the rest does not trap anyone', async ({ page, open }) => {
+  await open('?block=3030&sku=rainbow-pro');
+  assert.deepEqual(await disabled(page), ['black', 'white', 'clear purple'], 'every model is still open');
+  await chip(page, 'lite 8+128gb').click();
+  assert.deepEqual(await checked(page), ['lite 8+128gb'], 'rainbow is dropped: lite does not come in it');
+  assert.deepEqual(await disabled(page), ['white', 'rainbow', 'clear purple']);
 });
 
 const theme = (page) => page.evaluate(() => ({
@@ -495,18 +512,20 @@ browse('drops that cannot be used are left out, and the rest still show', async 
   await open('?block=3230&sku=black-max');
   assert.deepEqual(await eta(page), OUTCOMES['estimate, ahead of the pack'][2]);
   assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
-  assert.equal(await page.locator('#log-wrap tr').count(), 7);
+  assert.equal(await page.locator('#log-wrap tbody tr').count(), 7);
   assert.equal(await visible(page, '#stale'), false);
 }, { drops: [...DROPS, ...UNUSABLE_DROPS] });
 
-// Types an order and presses Track while data.json is still on its way.
-function browseEarly(name, stored, fn) {
+// Types an order and presses Track while data.json is still on its way, then
+// does `meanwhile` before it arrives.
+function browseEarly(name, { stored = null, updated = good.updated, meanwhile = () => {} }, fn) {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   browse(`before the data arrives: ${name}`, async ({ page, open }) => {
     await page.addInitScript((order) => {
       if (order) localStorage.setItem('ayn-thor-tracker', order);
     }, stored);
+    await page.addInitScript(LISTEN);
     const asked = page.waitForRequest('**/data.json');
     const opened = open();
     await asked;
@@ -515,6 +534,7 @@ function browseEarly(name, stored, fn) {
     assert.equal(await page.inputValue('#order-input'), '3030');
     await mark(page);
     await track(page);
+    await meanwhile(page);
     release();
     await opened;
     assert.equal(await reloaded(page), false);
@@ -523,18 +543,37 @@ function browseEarly(name, stored, fn) {
   }, {
     answer: async (route) => {
       await held;
-      await route.fulfill({ json: good });
+      await route.fulfill({ json: { ...good, updated } });
     },
   });
 }
-browseEarly('Track asks for the model once there is one to choose', null, async (page) => {
+browseEarly('Track asks for the model once there is one to choose', {}, async (page) => {
   assert.equal(await visible(page, '#form-error'), true);
   assert.equal(await text(page, '#form-error'), 'choose your model');
+  assert.equal(await focused(page), 'lite 8+128gb');
   assert.equal(query(page), '');
 });
-browseEarly('Track uses the new number with the stored model', '{"block":2761,"sku":"rainbow-pro"}', async (page) => {
+for (const id of ['order-input', 'theme-toggle']) {
+  browseEarly(`a late error leaves the focus on ${id}`, { meanwhile: (page) => page.focus(`#${id}`) }, async (page) => {
+    assert.equal(await text(page, '#form-error'), 'choose your model');
+    assert.equal(await page.evaluate(() => document.activeElement.id), id);
+  });
+}
+browseEarly('an error after Track in a browser that does not focus buttons', {
+  meanwhile: (page) => page.evaluate(() => document.activeElement.blur()),
+}, async (page) => {
+  assert.equal(await focused(page), 'lite 8+128gb');
+});
+const STORED = '{"block":2761,"sku":"rainbow-pro"}';
+browseEarly('Track uses the new number with the stored model', { stored: STORED }, async (page) => {
   assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
   assert.equal(query(page), '?block=3030&sku=rainbow-pro');
+});
+
+browseEarly('old data is announced along with the estimate', { stored: STORED, updated: hoursAgo(100) }, async (page) => {
+  const spoken = await said(page);
+  assert.equal(spoken.length, 1);
+  assert.match(spoken[0], /^data last fetched 4d ago — .*\n~2026-03-09 8 days away\n/);
 });
 
 browse('an order number typed before app.js runs is trimmed too', async ({ page, open }) => {
@@ -569,7 +608,7 @@ for (const sku of HOSTILE_NAMES) {
   browse(`hostile model name reads as plain text: ${sku}`, async ({ page, open }) => {
     await open();
     await page.fill('#order-input', '3115');
-    await page.locator('[role=radio]', { hasText: name.replace('black ', '') }).click();
+    await chip(page, name.replace('black ', '')).click();
     if (name.startsWith('black ')) await chip(page, 'black').click();
     await track(page);
 
@@ -599,8 +638,216 @@ for (const [name, row] of Object.entries(HOSTILE_ROWS)) {
   browse(`a drop with ${name} is left out`, async ({ page, open }) => {
     await open();
     assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
-    assert.equal(await page.locator('[role=radio]', { hasText: 'foo' }).count(), 0);
+    assert.equal(await page.getByRole('radio', { name: 'foo' }).count(), 0);
     assert.equal(await page.locator('.log__range').first().textContent(), '3140xx → 3200xx');
     assert.deepEqual(await injected(page), CLEAN);
   }, { drops: [...DROPS, row] });
+}
+
+for (const [how, again] of Object.entries({
+  click: (page) => chip(page, 'jade pro').click(),
+  Space: (page) => page.locator('#model-chips input:checked').press('Space'),
+})) {
+  browse(`a model sold plain and in a colour: ${how} on it again drops the colour`, async ({ page, open }) => {
+    await open('?block=3115&sku=black-jade-pro');
+    assert.deepEqual(await checked(page), ['jade pro', 'black']);
+    await again(page);
+    assert.deepEqual(await checked(page), ['jade pro']);
+    await track(page);
+    assert.equal(query(page), '?block=3115&sku=jade-pro');
+    await chip(page, 'black').click();
+    await track(page);
+    assert.equal(query(page), '?block=3115&sku=black-jade-pro', 'and it can be chosen again');
+  }, { drops: [...LINKED, drop('2026-02-19', 'Black Jade Pro', 2990, 2995), drop('2026-02-21', 'Black Jade Pro', 2995, 3015)] });
+}
+
+// ---------- keyboard and screen reader ----------
+
+const focused = (page) => page.evaluate(() => {
+  const el = document.activeElement;
+  return (el.labels?.[0] ?? el).textContent;
+});
+async function press(page, ...keys) {
+  for (const key of keys) await page.keyboard.press(key);
+  return focused(page);
+}
+
+browse('keyboard: an order can be tracked without a mouse', async ({ page, open }) => {
+  await open();
+  await page.focus('#order-input');
+  await page.keyboard.type('3030');
+  assert.equal(await press(page, 'Tab'), 'lite 8+128gb');
+  assert.deepEqual(await checked(page), [], 'arriving chooses nothing');
+  assert.equal(await press(page, 'ArrowRight'), 'pro 12+256gb');
+  assert.equal(await press(page, 'Tab'), 'black', 'the models are one tab stop');
+  assert.equal(await press(page, 'Space'), 'black');
+  assert.deepEqual(await checked(page), ['pro 12+256gb', 'black']);
+  assert.equal(await press(page, 'ArrowRight'), 'rainbow', 'white does not come in pro');
+  assert.deepEqual(await checked(page), ['pro 12+256gb', 'rainbow']);
+  assert.equal(await press(page, 'Tab'), 'track', 'the colours are one tab stop');
+  await press(page, 'Enter');
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  assert.equal(await press(page, 'Shift+Tab'), 'rainbow', 'back to the one that is chosen');
+  assert.equal(await press(page, 'Shift+Tab'), 'pro 12+256gb');
+}, { drops: LINKED });
+
+browse('keyboard: arrows wrap round, skip what is disabled and keep the focus', async ({ page, open }) => {
+  await open('?block=3230&sku=black-max');
+  await page.focus('#color-chips input:checked');
+  for (const [key, name] of [['ArrowRight', 'white'], ['ArrowRight', 'black'], ['ArrowLeft', 'white']]) {
+    assert.equal(await press(page, key), name);
+    assert.deepEqual(await checked(page), ['max 16+1tb', name]);
+  }
+  await press(page, 'Shift+Tab');
+  // White comes in this one model. Jade pro needs no colour, so it drops white,
+  // and that opens up every model.
+  assert.equal(await press(page, 'ArrowDown'), 'jade pro');
+  assert.deepEqual(await checked(page), ['jade pro']);
+  assert.equal(await press(page, 'ArrowDown'), 'lite 8+128gb');
+  assert.deepEqual(await checked(page), ['lite 8+128gb']);
+}, { drops: LINKED });
+
+browse('form errors: announced, tied to the field, focused, and cleared once fixed', async ({ page, open }) => {
+  await open();
+  const alert = page.getByRole('alert');
+  const failsAt = async (field, message, focus) => {
+    await page.getByRole('button', { name: 'track' }).press('Enter');
+    assert.equal(await alert.textContent(), message);
+    assert.match(await page.locator('#order-form').ariaSnapshot(), new RegExp(`${field} \\[invalid\\]`));
+    const [role, name] = field.split(' "');
+    await page.getByRole(role, { name: name.slice(0, -1), description: message }).waitFor();
+    assert.equal(await page.locator('[aria-describedby~=form-error]').count(), 1, 'no other field keeps the message');
+    assert.equal(await focused(page), focus);
+  };
+  const cleared = async () => {
+    assert.equal(await alert.count(), 0);
+    assert.doesNotMatch(await page.locator('#order-form').ariaSnapshot(), /invalid|enter the first|choose your/);
+  };
+  await failsAt('textbox "order number"', 'enter the first 4 digits of your order number (e.g. OD2761058 → 2761)', 'order number');
+  await page.keyboard.type('303');
+  assert.equal(await alert.count(), 1, 'three digits are not enough');
+  await page.keyboard.type('0');
+  await cleared();
+  await failsAt('radiogroup "model"', 'choose your model', 'lite 8+128gb');
+  await press(page, 'ArrowRight');
+  await cleared();
+  await failsAt('radiogroup "color"', 'choose your color', 'rainbow');
+  await press(page, 'Space');
+  await cleared();
+});
+
+// Notes what a screen reader would speak: each change to a live region that was
+// already there to be watched, and each alert as it appears.
+const LISTEN = () => document.addEventListener('DOMContentLoaded', () => {
+  window.said = [];
+  for (const el of document.querySelectorAll('[aria-live], [role=status], [role=alert]')) {
+    let there = el.checkVisibility();
+    new MutationObserver(() => {
+      const now = el.checkVisibility();
+      if (now && el.textContent && (there || el.matches('[role=alert]'))) window.said.push(el.textContent);
+      there = now;
+    }).observe(el, { attributes: true, childList: true, characterData: true, subtree: true });
+  }
+});
+const said = (page) => page.evaluate(() => window.said.splice(0));
+
+browse('announcements: a tracked order once, and nothing as the page loads', async ({ page, open }) => {
+  await page.addInitScript(LISTEN);
+  const rainbow = [
+    '~2026-03-09 8 days away', 'window: 2026-03-07 → 2026-03-11', ...RAINBOW_PRO_3030.detail, RAINBOW_PRO_3030.caveat,
+  ].join('\n');
+  await open();
+  assert.deepEqual(await said(page), []);
+  await page.fill('#order-input', '3030');
+  await chip(page, 'pro 12+256gb').click();
+  await chip(page, 'rainbow').click();
+  await track(page);
+  assert.deepEqual(await said(page), [rainbow]);
+  await page.fill('#order-input', '3000');
+  await track(page);
+  assert.deepEqual(await said(page), [`shipped (or imminent)\n${OUTCOMES['already passed, from the frontier block itself'][2].detail}`]);
+  await page.fill('#order-input', '');
+  await track(page);
+  assert.deepEqual(await said(page), ['enter the first 4 digits of your order number (e.g. OD2761058 → 2761)']);
+
+  await open('?block=3030&sku=rainbow-pro');
+  assert.deepEqual(await said(page), []);
+});
+
+browse('announcements: old data', async ({ page, open }) => {
+  await page.addInitScript(LISTEN);
+  await open('?block=3030&sku=rainbow-pro');
+  assert.deepEqual(await said(page), ['data last fetched 4d ago — the updater may be stuck; frontiers may have moved since.']);
+}, { updated: hoursAgo(100) });
+
+browse('announcements: no data', async ({ page, open }) => {
+  await page.addInitScript(LISTEN);
+  await open();
+  assert.deepEqual(await said(page), ["couldn't load the shipping data — please try again later."]);
+}, { answer: (route) => route.fulfill({ body: '' }) });
+
+browse('latest drops: a table with column headers', async ({ page, open }) => {
+  await open();
+  const table = page.getByRole('table', { name: 'latest drops' });
+  assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['date', 'model', 'order numbers', 'gain']);
+  assert.equal((await table.locator('thead').boundingBox()).height, 0, 'and nothing to see');
+});
+
+browse('the order box shows focus as clearly as a button does', async ({ page, open }) => {
+  await open();
+  const outline = (selector) => page.locator(selector).evaluate((el) => {
+    const { outlineStyle, outlineWidth, outlineColor, outlineOffset } = getComputedStyle(el);
+    return [outlineStyle, outlineWidth, outlineColor, outlineOffset].join(' ');
+  });
+  assert.match(await outline('.field'), /^none/);
+  await page.focus('#theme-toggle');
+  await press(page, 'Tab', 'Shift+Tab');
+  const button = await outline('#theme-toggle');
+  assert.match(button, /^dashed 1px/);
+  await press(page, 'Tab', 'Tab');
+  assert.equal(await outline('.field'), button);
+  await press(page, 'Tab');
+  assert.equal(await outline('.field').then((o) => o.split(' ')[0]), 'none');
+  assert.equal(await outline('#model-chips label:first-child span'), button);
+});
+
+// WCAG AA: 4.5 for text, 3 for the edge of a control.
+const lowContrast = () => {
+  const rgb = (color) => color.match(/[\d.]+/g).map(Number);
+  const luminance = (color) => rgb(color).slice(0, 3)
+    .map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const behind = (el) => {
+    for (let e = el; e; e = e.parentElement) {
+      const color = getComputedStyle(e).backgroundColor;
+      if (rgb(color)[3] !== 0) return color;
+    }
+    return 'rgb(255, 255, 255)';
+  };
+  const low = [];
+  const check = (what, color, el, least) => {
+    const [a, b] = [color, behind(el)].map(luminance).sort((x, y) => y - x);
+    const ratio = (a + 0.05) / (b + 0.05);
+    if (ratio < least) low.push(`${what}: ${ratio.toFixed(2)}`);
+  };
+  for (const el of document.querySelectorAll('body *')) {
+    const words = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data.trim()).join('');
+    if (!words || !el.checkVisibility() || el.closest('script, .sr-only, [aria-hidden=true], input:disabled + *')) continue;
+    check(words, getComputedStyle(el)[el.closest('svg') ? 'fill' : 'color'], el, 4.5);
+  }
+  const input = document.querySelector('#order-input');
+  check('placeholder', getComputedStyle(input, '::placeholder').color, input, 4.5);
+  for (const el of document.querySelectorAll('.field, .theme-toggle, input:enabled:not(:checked) + span')) {
+    check(`edge of ${el.textContent}`, getComputedStyle(el).borderTopColor, el.parentElement, 3);
+  }
+  return low;
+};
+for (const colorScheme of ['light', 'dark']) {
+  browse(`contrast: ${colorScheme} theme`, async ({ page, open }) => {
+    await open('?block=3030&sku=rainbow-pro');
+    await page.fill('#order-input', '');
+    await track(page); // so that the error is on show too
+    await page.hover('.chip input:checked');
+    assert.deepEqual(await page.evaluate(lowContrast), []);
+  }, { colorScheme, updated: hoursAgo(100) });
 }

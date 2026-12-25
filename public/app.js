@@ -164,7 +164,8 @@ function renderLog(drops, sel) {
   $('#pace-line').textContent = pace
     ? `sweep pace, all models: ~${Math.round(pace.recent)} blocks/day lately · ~${Math.round(pace.overall)} long-run`
     : '';
-  $('#log-wrap').innerHTML = `<table class="log" aria-label="latest drops">${rows}</table>`;
+  const head = ['date', 'model', 'order numbers', 'gain'].map((h) => `<th scope="col"><span class="sr-only">${h}</span></th>`);
+  $('#log-wrap').innerHTML = `<table class="log" aria-label="latest drops"><thead><tr>${head.join('')}</tr></thead><tbody>${rows}</tbody></table>`;
   $('#log-section').hidden = false;
 }
 
@@ -182,6 +183,17 @@ function renderMeta(data) {
 function showBanner(msg) {
   $('#stale').textContent = `# ${msg}`;
   $('#stale').hidden = false;
+  announce(msg);
+}
+
+// Has a screen reader say something. The element is on the page from the start:
+// text that arrives together with its live region is often not spoken. Messages
+// from one go are said together, as a second would cut off the first.
+let saying = [];
+function announce(msg) {
+  saying.push(msg);
+  $('#announce').textContent = saying.join('\n');
+  setTimeout(() => { saying = []; });
 }
 
 // ---------- state + form ----------
@@ -289,48 +301,67 @@ const colors = COLORS.filter((c) => skuList.some((s) => splitSku(s).color === c)
 let sel = readState(skuList);
 let pick = sel ? splitSku(sel.sku) : { color: null, model: null };
 
+// Chips that don't go together are disabled, but only if every model can still be
+// reached by changing one thing at a time. If a pair is cut off from the rest,
+// the models stay open and choosing one drops a colour it doesn't come in.
+const pairs = skuList.map(splitSku).filter(({ color }) => color);
+const reached = new Set(pairs.slice(0, 1).map(({ color }) => `${color}|`));
+for (const _ of pairs) {
+  for (const { color, model } of pairs) {
+    if (reached.has(`${color}|`) || reached.has(`|${model}`)) reached.add(`${color}|`).add(`|${model}`);
+  }
+}
+const allLinked = pairs.every(({ color }) => reached.has(`${color}|`));
+
 function updateChips() {
-  for (const b of $('#model-chips').children) {
-    const m = b.dataset.model;
-    b.setAttribute('aria-checked', String(pick.model === m));
-    b.disabled = pick.color ? !combos.has(`${pick.color}|${m}`) && !colorlessModel(m) : false;
+  for (const radio of document.querySelectorAll('#model-chips input')) {
+    const m = radio.value;
+    radio.checked = pick.model === m;
+    radio.disabled = allLinked && pick.color ? !combos.has(`${pick.color}|${m}`) && !colorlessModel(m) : false;
   }
-  for (const b of $('#color-chips').children) {
-    const c = b.dataset.color;
-    b.setAttribute('aria-checked', String(pick.color === c));
-    b.disabled = pick.model ? !combos.has(`${c}|${pick.model}`) : false;
+  for (const radio of document.querySelectorAll('#color-chips input')) {
+    const c = radio.value;
+    radio.checked = pick.color === c;
+    radio.disabled = pick.model ? !combos.has(`${c}|${pick.model}`) : false;
   }
+}
+
+// A native radio, for its keyboard and screen reader behaviour, under a label
+// that looks like a button.
+function addChip(name, value, content, onPick) {
+  const radio = document.createElement('input');
+  radio.type = 'radio';
+  radio.name = name;
+  radio.value = value;
+  const choose = () => {
+    onPick();
+    updateChips();
+  };
+  radio.addEventListener('change', choose);
+  // Choosing the same model again drops the colour of one that is sold plain as
+  // well, but a radio that is already on sends no `change`, nor a click for Space.
+  radio.addEventListener('click', choose);
+  radio.addEventListener('keydown', (e) => { if (e.key === ' ' && radio.checked) choose(); });
+  const face = document.createElement('span');
+  face.className = 'chip__face';
+  face.append(...content);
+  const label = document.createElement('label');
+  label.className = 'chip';
+  label.append(radio, face);
+  $(`#${name}-chips`).append(label);
 }
 
 function buildChips() {
   for (const m of models) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip';
-    b.setAttribute('role', 'radio');
-    b.dataset.model = m;
-    b.textContent = MODEL_LABELS.get(m) ?? m.toLowerCase();
-    b.addEventListener('click', () => {
+    addChip('model', m, [MODEL_LABELS.get(m) ?? m.toLowerCase()], () => {
       pick.model = m;
       if (colorlessModel(m) || (pick.color && !combos.has(`${pick.color}|${m}`))) pick.color = null;
-      updateChips();
     });
-    $('#model-chips').appendChild(b);
   }
   for (const c of colors) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip';
-    b.setAttribute('role', 'radio');
-    b.dataset.color = c;
     const sw = document.createElement('span');
     sw.className = `swatch ${SWATCH.get(c) ?? ''}`;
-    b.append(sw, c.toLowerCase());
-    b.addEventListener('click', () => {
-      pick.color = c;
-      updateChips();
-    });
-    $('#color-chips').appendChild(b);
+    addChip('color', c, [sw, c.toLowerCase()], () => { pick.color = c; });
   }
   updateChips();
 }
@@ -349,25 +380,54 @@ if (loaded) renderMeta(data);
 else showBanner(NO_DATA);
 renderAll();
 
-function track() {
-  const err = $('#form-error');
-  err.hidden = true;
-  const fail = (msg) => {
-    err.textContent = msg;
-    err.hidden = false;
-  };
-  if (!loaded) return fail(NO_DATA);
-  const digits = orderInput.value.replace(/\D/g, '');
-  const block = Number(digits);
-  if (digits.length !== 4 || block < 1000) {
-    return fail('enter the first 4 digits of your order number (e.g. OD2761058 → 2761)');
+const orderDigits = () => orderInput.value.replace(/\D/g, '');
+
+// What stops the order being tracked, and the field to put it right in.
+function findProblem() {
+  if (!loaded) return { msg: NO_DATA };
+  const digits = orderDigits();
+  if (digits.length !== 4 || Number(digits) < 1000) {
+    return { msg: 'enter the first 4 digits of your order number (e.g. OD2761058 → 2761)', field: orderInput };
   }
-  if (!pick.model) return fail('choose your model');
-  const needsColor = !colorlessModel(pick.model);
-  if (needsColor && !pick.color) return fail('choose your color');
-  sel = { block, sku: needsColor ? `${pick.color} ${pick.model}` : pick.model };
+  if (!pick.model) return { msg: 'choose your model', field: $('#model-chips') };
+  if (!colorlessModel(pick.model) && !pick.color) return { msg: 'choose your color', field: $('#color-chips') };
+  return null;
+}
+
+let problem = null;
+function showProblem(next, moveFocus = false) {
+  if (problem?.field) {
+    problem.field.removeAttribute('aria-invalid');
+    problem.field.setAttribute('aria-describedby', problem.note);
+  }
+  problem = next;
+  $('#form-error').textContent = next?.msg ?? '';
+  $('#form-error').hidden = !next;
+  if (next?.field) {
+    next.note = next.field.getAttribute('aria-describedby') ?? '';
+    next.field.setAttribute('aria-invalid', 'true');
+    next.field.setAttribute('aria-describedby', `form-error ${next.note}`);
+    if (moveFocus) (next.field.querySelector('input:enabled') ?? next.field).focus();
+  }
+}
+
+// An error goes as soon as it is put right. The next one waits for Track.
+for (const type of ['input', 'change']) {
+  $('#order-form').addEventListener(type, () => {
+    if (problem && findProblem()?.msg !== problem.msg) showProblem(null);
+  });
+}
+
+function track(moveFocus) {
+  showProblem(findProblem(), moveFocus);
+  if (problem) return;
+  sel = { block: Number(orderDigits()), sku: pick.color ? `${pick.color} ${pick.model}` : pick.model };
   writeState(sel);
   renderAll();
+  announce(['#eta-headline', '#eta-detail', '#eta-caveat'].map($).filter((el) => !el.hidden)
+    .map((el) => el.innerText).join('\n'));
 }
-$('#order-form').addEventListener('submit', track);
-if (trackPressed) track();
+$('#order-form').addEventListener('submit', () => track(true));
+// An early press may be answered many seconds late: whoever has moved on from
+// Track, to type or to read, keeps their place.
+if (trackPressed) track([$('.btn-primary'), document.body].includes(document.activeElement));

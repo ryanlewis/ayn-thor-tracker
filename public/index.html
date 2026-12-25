@@ -49,7 +49,7 @@
 <form id="order-form" class="box" autocomplete="off">
   <label class="lbl" for="order-input">order number</label>
   <div class="field field--order">
-    <span class="field__prompt">&gt;</span>
+    <span class="field__prompt" aria-hidden="true">&gt;</span>
     <span class="field__prefix">OD</span>
     <input id="order-input" inputmode="numeric" placeholder="2761" aria-describedby="order-note">
     <span class="field__suffix">xxx</span>
@@ -62,10 +62,10 @@
     <button type="submit" class="btn-primary">track</button>
     <span id="order-note" class="meta">only the first 4 digits are kept — your full order number never leaves this page</span>
   </div>
-  <p id="form-error" class="error" hidden></p>
+  <p id="form-error" class="error" role="alert" hidden></p>
 </form>
 
-<section id="eta" class="box eta" hidden aria-live="polite">
+<section id="eta" class="box eta" hidden>
   <div class="lbl">eta</div>
   <div id="eta-headline" class="eta__headline"></div>
   <div id="eta-detail" class="eta__detail"></div>
@@ -107,6 +107,9 @@
   <p class="meta" id="meta-line"></p>
   <p class="meta">not affiliated with AYN · <a href="https://github.com/ryanlewis/ayn-thor-tracker">source</a> · shipping ranges are published by AYN with the last two digits masked; everything here is derived from those</p>
 </footer>
+
+<!-- what a screen reader should say now; last, so that nobody reads it twice on the way down -->
+<p id="announce" class="sr-only" role="status"></p>
 
 </div>
 <script type="module" src="app.js"></script>
