@@ -65,8 +65,14 @@ after(async () => {
 });
 
 // One test in a fresh browser profile. `open(query)` loads the page and waits
-// for app.js to finish. Any page or console error fails the test.
-function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
+// for app.js to finish. `answer(route)` replies to the request for data.json.
+// Any page or console error fails the test, unless it matches `ignore`.
+function browse(name, fn, {
+  updated = hoursAgo(4),
+  answer = (route) => route.fulfill({ json: { updated, drops: DROPS } }),
+  ignore,
+  ...contextOptions
+} = {}) {
   test(name, async () => {
     const context = await browser.newContext({
       timezoneId: 'Pacific/Kiritimati', // UTC+14: a date formatted in local time shows up
@@ -80,7 +86,7 @@ function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
         const url = route.request().url();
         // Without our own origin: its random port can hold any four digits.
         requests.push(url.replace(origin, '') + (route.request().postData() ?? ''));
-        if (url === `${origin}/data.json`) return route.fulfill({ json: { updated, drops: DROPS } });
+        if (url === `${origin}/data.json`) return answer(route);
         if (url.startsWith(`${origin}/`)) return route.continue();
         // The stylesheet's web font gets an empty answer. Anything else is
         // refused, and the console error that causes fails the test.
@@ -93,10 +99,10 @@ function browse(name, fn, { updated = hoursAgo(4), ...contextOptions } = {}) {
       page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
       const open = async (query = '') => {
         await page.goto(`${origin}/${query}`);
-        await page.locator('#meta-line:not(:empty)').waitFor();
+        await page.locator('#meta-line:not(:empty), #stale:not(:empty)').first().waitFor();
       };
       await fn({ page, open, requests });
-      assert.deepEqual(errors, []);
+      assert.deepEqual(errors.filter((e) => !ignore?.test(e)), []);
     } finally {
       await context.close();
     }
@@ -133,9 +139,7 @@ const RAINBOW_PRO_3030 = {
   detail: [
     'rainbow pro frontier: 3000xx · you: 3030xx · 30 blocks to go',
     'rate: ~5.0 blocks/day active · ~3.0 overall',
-    // Pins a suspected bug: 19 Feb to 1 Mar is 10 days. The drop's age is
-    // counted from midnight UTC and rounded, so it gains a day every noon.
-    'last rainbow pro drop: 2026-02-19 (+30) · 11 days ago',
+    'last rainbow pro drop: 2026-02-19 (+30) · 10 days ago',
   ],
   caveat: 'the pack leader (3200xx) is already past your number — waiting on the rainbow pro sweep',
 };
@@ -249,7 +253,7 @@ browse('form errors: each one in turn, and nothing is tracked', async ({ page, o
   assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
 });
 
-const BLACK_MAX_LAST = 'last black max drop: 2026-02-21 (+60) · 9 days ago'; // 8 days: same suspected bug
+const BLACK_MAX_LAST = 'last black max drop: 2026-02-21 (+60) · 8 days ago';
 const BLACK_MAX_RATE = 'rate: ~10.0 blocks/day active · ~6.0 overall';
 const OUTCOMES = {
   'estimate, ahead of the pack': ['3230', 'black-max', {
@@ -380,4 +384,113 @@ browse('theme: follows the browser until the button is used, then is remembered'
   assert.deepEqual(await theme(page), { ...LIGHT, stored: 'light' });
   await page.click('#theme-toggle');
   assert.deepEqual(await theme(page), { ...DARK, stored: 'dark' });
+});
+
+browse('the age of the last drop counts whole days, in UTC', async ({ page, open }) => {
+  const ages = {
+    '2026-02-20T20:00Z': 'today', // dated tomorrow: China is ahead of UTC
+    '2026-02-21T00:00Z': 'today',
+    '2026-02-21T23:59Z': 'today',
+    '2026-02-22T00:00Z': '1 day ago',
+    '2026-02-22T23:59Z': '1 day ago',
+    '2026-02-23T00:00Z': '2 days ago',
+    '2026-03-06T23:59Z': '13 days ago',
+    '2026-03-07T00:00Z': 'about 2 weeks ago',
+  };
+  for (const [now, age] of Object.entries(ages)) {
+    await page.clock.setFixedTime(new Date(now));
+    await open('?block=3230&sku=black-max');
+    assert.equal((await eta(page)).detail[2], `last black max drop: 2026-02-21 (+60) · ${age}`, now);
+  }
+});
+
+// ---------- nothing fails in silence ----------
+
+const BROKEN_STORAGE = {
+  blocked: () => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }),
+  full: () => { Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; },
+};
+for (const [state, breakStorage] of Object.entries(BROKEN_STORAGE)) {
+  browse(`storage ${state}: tracking still works`, async ({ page, open }) => {
+    await page.addInitScript(breakStorage);
+    await open();
+    await page.fill('#order-input', '3030');
+    await chip(page, 'pro 12+256gb').click();
+    await chip(page, 'rainbow').click();
+    await track(page);
+    assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+    assert.equal(query(page), '?block=3030&sku=rainbow-pro');
+  });
+}
+
+// Lets a test ask later whether the page it is looking at was reloaded.
+const mark = (page) => page.evaluate(() => { window.marked = true; });
+const reloaded = (page) => page.evaluate(() => !window.marked);
+
+const good = { updated: hoursAgo(4), drops: DROPS };
+const withRow = (row) => ({ json: { ...good, drops: [...DROPS, row] } });
+const BAD_DATA = {
+  'a server error': { status: 500, json: good },
+  'a page that is not JSON': { body: '<!doctype html>' },
+  null: { json: null },
+  'no updated': { json: { drops: DROPS } },
+  'an updated that is not a date': { json: { ...good, updated: 'soon' } },
+  'no drops': { json: { updated: good.updated } },
+  'an empty list of drops': { json: { ...good, drops: [] } },
+  'drops that are not a list': { json: { ...good, drops: { 0: DROPS[0] } } },
+  'a drop that is null': withRow(null),
+  'a drop with no model': withRow(drop('2026-02-21', undefined, 3000, 3010)),
+  'a drop with no usable date': withRow(drop('soon', 'Black Max', 3000, 3010)),
+  'a drop whose start is not a number': withRow(drop('2026-02-21', 'Black Max', 'x', 3010)),
+  'a drop whose end is not a number': withRow(drop('2026-02-21', 'Black Max', 3000, null)),
+};
+const failures = Object.entries(BAD_DATA).map(([name, response]) => [name, (route) => route.fulfill(response)]);
+failures.push(['no connection', (route) => route.abort()]);
+for (const [name, answer] of failures) {
+  browse(`data.json fails: ${name}`, async ({ page, open }) => {
+    const message = "couldn't load the shipping data — please try again later.";
+    await open('?block=3030&sku=rainbow-pro');
+    assert.equal(await visible(page, '#stale'), true);
+    assert.equal(await text(page, '#stale'), `# ${message}`);
+    assert.equal(await eta(page), null);
+
+    await mark(page);
+    await page.fill('#order-input', '3030');
+    await track(page);
+    assert.equal(await visible(page, '#form-error'), true);
+    assert.equal(await text(page, '#form-error'), message);
+    assert.equal(await reloaded(page), false);
+    assert.equal(query(page), '?block=3030&sku=rainbow-pro', 'a reload can still find the order');
+  }, { answer, ignore: /Failed to load resource/ });
+}
+
+let release;
+const held = new Promise((resolve) => { release = resolve; });
+browse('before the data arrives: the order number is trimmed and Track does not reload', async ({ page, open }) => {
+  const asked = page.waitForRequest('**/data.json');
+  const opened = open();
+  await asked;
+  await page.focus('#order-input');
+  await page.keyboard.insertText('OD2761058');
+  assert.equal(await page.inputValue('#order-input'), '2761');
+  await mark(page);
+  await track(page);
+  release();
+  await opened;
+  assert.equal(await reloaded(page), false);
+  assert.equal(await page.inputValue('#order-input'), '2761');
+  assert.equal(query(page), '');
+}, {
+  answer: async (route) => {
+    await held;
+    await route.fulfill({ json: good });
+  },
+});
+
+browse('an order number typed before app.js runs is trimmed too', async ({ page, open }) => {
+  await page.addInitScript(() => document.addEventListener('readystatechange', () => {
+    if (document.readyState === 'interactive') document.querySelector('#order-input').value = 'OD2761058';
+  }));
+  await open();
+  assert.equal(await page.inputValue('#order-input'), '2761');
 });
