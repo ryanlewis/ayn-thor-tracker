@@ -150,6 +150,7 @@ async function eta(page) {
   };
 }
 
+const QUIET = 'last drop for any model: 2026-02-21 — this estimate moves back a day for each quiet day';
 const RAINBOW_PRO_3030 = {
   headline: '~2026-03-09',
   rel: '8 days away',
@@ -158,6 +159,7 @@ const RAINBOW_PRO_3030 = {
     'rainbow pro frontier: 3000xx · you: 3030xx · 30 blocks to go',
     'rate: ~5.0 blocks/day active · ~3.0 overall',
     'last rainbow pro drop: 2026-02-19 (+30) · 10 days ago',
+    QUIET,
   ],
   caveat: 'the pack leader (3200xx) is already past your number — waiting on the rainbow pro sweep',
 };
@@ -278,14 +280,14 @@ const OUTCOMES = {
     headline: '~2026-03-05',
     rel: '4 days away',
     window: 'window: 2026-03-04 → 2026-03-06',
-    detail: ['black max frontier: 3200xx · you: 3230xx · 30 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3230xx · 30 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: null,
   }],
   'estimate, due within the day': ['3201', 'black-max', {
     headline: '~2026-03-01',
     rel: 'any day now',
     window: 'window: 2026-03-01 → 2026-03-01',
-    detail: ['black max frontier: 3200xx · you: 3201xx · 1 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3201xx · 1 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: null,
   }],
   'already passed, from the frontier block itself': ['3000', 'rainbow-pro', {
@@ -306,14 +308,14 @@ const OUTCOMES = {
     headline: '~2026-04-03',
     rel: 'about 5 weeks away',
     window: 'window: 2026-03-26 → 2026-04-12',
-    detail: ['black max frontier: 3200xx · you: 3450xx · 250 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3450xx · 250 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: null,
   }],
   '251 blocks past the leader is': ['3451', 'black-max', {
     headline: '~2026-04-03',
     rel: 'about 5 weeks away',
     window: 'window: 2026-03-26 → 2026-04-12',
-    detail: ['black max frontier: 3200xx · you: 3451xx · 251 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3451xx · 251 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: 'long extrapolation — the further out, the rougher the guess',
   }],
 };
@@ -410,6 +412,22 @@ browse('theme: follows the browser until the button is used, then is remembered'
   await page.click('#theme-toggle');
   assert.deepEqual(await theme(page), { ...DARK, stored: 'dark' });
 });
+
+browse('a quiet line: the estimate does move back a day each day', async ({ page, open }) => {
+  for (const [day, headline] of [['2026-03-01', '~2026-03-05'], ['2026-03-02', '~2026-03-06']]) {
+    await page.clock.setFixedTime(new Date(`${day}T12:00Z`));
+    await open('?block=3230&sku=black-max');
+    const said = await eta(page);
+    assert.deepEqual([said.headline, said.detail[3]], [headline, QUIET]);
+  }
+});
+
+const STUCK = '2026-02-25T23:59:00.000Z'; // too soon after the last drop to call the line quiet
+browse('a quiet line: not blamed on ayn when it is our updater that stopped', async ({ page, open }) => {
+  await open('?block=3230&sku=black-max');
+  assert.equal(await visible(page, '#stale'), true);
+  assert.deepEqual((await eta(page)).detail.slice(2), [BLACK_MAX_LAST]);
+}, { updated: STUCK });
 
 browse('the age of the last drop counts whole days, in UTC', async ({ page, open }) => {
   const ages = {

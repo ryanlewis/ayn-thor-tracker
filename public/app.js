@@ -156,11 +156,13 @@ function renderEta(drops, sel) {
       `~${fmtDate(r.mid)} <span class="rel">${rel === 'today' ? 'any day now' : `${esc(rel)} away`}</span>` +
       `<span class="range">window: ${fmtDate(r.opt)} → ${fmtDate(r.cons)}</span>`;
     const mv = lastMove(drops, sel.sku);
+    const quiet = quietSince(drops, data.updated);
     const since = Math.floor((Date.now() - new Date(mv.date).getTime()) / DAY);
     $('#eta-detail').textContent =
       `${name} frontier: ${r.frontier}xx · you: ${sel.block}xx · ${r.remaining} blocks to go\n` +
       `rate: ~${r.rActive.toFixed(1)} blocks/day active · ~${r.rOverall.toFixed(1)} overall\n` +
-      `last ${name} drop: ${mv.date} (+${mv.gain}) · ${since < 1 ? 'today' : `${humanizeDays(since)} ago`}`;
+      `last ${name} drop: ${mv.date} (+${mv.gain}) · ${since < 1 ? 'today' : `${humanizeDays(since)} ago`}` +
+      (quiet ? `\nlast drop for any model: ${quiet} — this estimate moves back a day for each quiet day` : '');
     if (r.packMax >= sel.block) {
       caveat.textContent = `the pack leader (${r.packMax}xx) is already past your number — waiting on the ${name} sweep`;
       caveat.hidden = false;
