@@ -13,7 +13,7 @@
   --fg-3: #a3a3a3;
   --fg-4: #d9d9d9;
   --rule: #d9d9d9;
-  --rule-strong: #a3a3a3;
+  --rule-strong: #949494;
   --font-mono: "JetBrains Mono", "Menlo", "DejaVu Sans Mono", "Consolas", ui-monospace, monospace;
   --fs-xs: 11px;
   --fs-sm: 13px;
@@ -38,7 +38,7 @@
     --fg-3: #5c5c5c;
     --fg-4: #2e2e2e;
     --rule: #2e2e2e;
-    --rule-strong: #5c5c5c;
+    --rule-strong: #5e5e5e;
   }
 }
 
@@ -52,7 +52,7 @@
   --fg-3: #5c5c5c;
   --fg-4: #2e2e2e;
   --rule: #2e2e2e;
-  --rule-strong: #5c5c5c;
+  --rule-strong: #5e5e5e;
 }
 
 * { box-sizing: border-box; }
@@ -66,6 +66,16 @@ html, body {
   line-height: 1.5;
   font-variant-ligatures: none;
   -webkit-font-smoothing: antialiased;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 ::selection { background: var(--fg); color: var(--bg); }
@@ -144,7 +154,7 @@ hr { border: 0; border-top: 1px dashed var(--rule); margin: var(--s-6) 0 var(--s
   background: var(--bg);
   padding: 10px 12px;
 }
-.field:focus-within { border-color: var(--fg); }
+.field:focus-within { border-color: var(--fg); outline: 1px dashed var(--fg); outline-offset: 2px; }
 .field__prompt { color: var(--fg-3); user-select: none; }
 .field input {
   all: unset;
@@ -155,19 +165,19 @@ hr { border: 0; border-top: 1px dashed var(--rule); margin: var(--s-6) 0 var(--s
   font-size: var(--fs-base);
   caret-color: var(--fg);
 }
-.field input::placeholder { color: var(--fg-3); }
+.field input::placeholder { color: var(--fg-2); }
 
 /* order field: fixed 4-digit box between the OD prefix and masked xxx suffix */
 .field--order input { flex: 0 0 5ch; letter-spacing: 0.05em; }
 .field--order::after { content: ""; flex: 1; }
-.field__prefix, .field__suffix { color: var(--fg-3); user-select: none; letter-spacing: 0.05em; }
+.field__prefix, .field__suffix { color: var(--fg-2); user-select: none; letter-spacing: 0.05em; }
 
 /* chip pickers — mirrors AYN's order page (model buttons + colour swatches) */
 .chips { display: flex; flex-wrap: wrap; gap: var(--s-2); margin: 0 0 var(--s-4); }
-.chip {
-  all: unset;
-  cursor: pointer;
-  font-family: var(--font-mono);
+/* the radio itself lies unseen over its chip, so it still takes clicks and touch */
+.chip { position: relative; display: inline-flex; cursor: pointer; }
+.chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.chip__face {
   font-size: var(--fs-sm);
   text-transform: lowercase;
   border: 1px solid var(--rule-strong);
@@ -177,14 +187,15 @@ hr { border: 0; border-top: 1px dashed var(--rule); margin: var(--s-6) 0 var(--s
   align-items: center;
   gap: var(--s-2);
 }
-.chip:hover { border-color: var(--fg); color: var(--fg); }
-.chip[aria-checked="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-.chip:disabled { border-color: var(--fg-4); color: var(--fg-3); cursor: not-allowed; }
-.chip:disabled .swatch { opacity: 0.3; }
-.chip:focus-visible { outline: 1px dashed var(--fg); outline-offset: 2px; }
+.chip input:hover + .chip__face { border-color: var(--fg); color: var(--fg); }
+.chip input:checked + .chip__face { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.chip input:disabled { cursor: not-allowed; }
+.chip input:disabled + .chip__face { border-color: var(--fg-4); color: var(--fg-3); }
+.chip input:disabled + .chip__face .swatch { opacity: 0.3; }
+.chip input:focus-visible + .chip__face { outline: 1px dashed var(--fg); outline-offset: 2px; }
 
 .swatch { width: 13px; height: 13px; border: 1px solid var(--rule-strong); flex: none; }
-.chip[aria-checked="true"] .swatch { border-color: var(--bg); }
+.chip input:checked + .chip__face .swatch { border-color: var(--bg); }
 .swatch--black { background: #000; }
 .swatch--white { background: #f5f5f5; }
 .swatch--rainbow { background: linear-gradient(135deg, #e05252 0 25%, #e0c152 25% 50%, #52c878 50% 75%, #527ae0 75% 100%); }
@@ -222,6 +233,7 @@ hr { border: 0; border-top: 1px dashed var(--rule); margin: var(--s-6) 0 var(--s
 
 /* latest-drops log */
 .log { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); margin-top: var(--s-2); }
+.log th { padding: 0; }
 .log td { padding: 3px 8px 3px 0; color: var(--fg-1); }
 .log tr.log__day:not(:first-child) td { border-top: 1px dashed var(--rule); }
 .log__date { color: var(--fg-2); white-space: nowrap; }
