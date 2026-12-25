@@ -32,7 +32,7 @@ if (FETCH === 'failure') {
 const parts = [];
 if (problem) {
   parts.push(problem);
-  if (rows.length) parts.push("AYN's dashboard also has rows that could not be used and were left out:");
+  if (rows.length) parts.push("AYN's dashboard has rows that could not be used and were left out:");
 } else {
   const where = DEPLOY === 'success' ? 'saved and on the site' : 'saved';
   const what = rows.length === 1 ? 'This row' : 'These rows';
