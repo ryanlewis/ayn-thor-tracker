@@ -424,6 +424,19 @@ for (const [state, breakStorage] of Object.entries(BROKEN_STORAGE)) {
   });
 }
 
+browse('storage full: an older order does not come back', async ({ page, open }) => {
+  await open();
+  await page.evaluate(() => localStorage.setItem('ayn-thor-tracker', '{"block":2761,"sku":"rainbow-pro"}'));
+  await open();
+  await page.evaluate(BROKEN_STORAGE.full);
+  await page.fill('#order-input', '3030');
+  await track(page);
+  assert.deepEqual(await eta(page), RAINBOW_PRO_3030);
+  await open();
+  assert.equal(await eta(page), null);
+  assert.deepEqual(await storage(page), {});
+});
+
 // Lets a test ask later whether the page it is looking at was reloaded.
 const mark = (page) => page.evaluate(() => { window.marked = true; });
 const reloaded = (page) => page.evaluate(() => !window.marked);
@@ -433,6 +446,7 @@ const UNUSABLE_DROPS = [
   null,
   drop('2026-02-22', undefined, 3000, 3300),
   drop('2026-13-01', 'Black Max', 3200, 3300), // a mistyped heading on AYN's page
+  drop('2026-02-31', 'Black Max', 3200, 3300), // Chrome reads this as 3 March
   drop('2026-02-22', 'Black Max', 'x', 3300),
   drop('2026-02-22', 'Black Max', 3200, 'x'),
 ];
@@ -449,23 +463,33 @@ const BAD_DATA = {
 };
 const failures = Object.entries(BAD_DATA).map(([name, response]) => [name, (route) => route.fulfill(response)]);
 failures.push(['no connection', (route) => route.abort()]);
-for (const [name, answer] of failures) {
-  browse(`data.json fails: ${name}`, async ({ page, open }) => {
-    const message = "couldn't load the shipping data — please try again later.";
-    await open('?block=3030&sku=rainbow-pro');
-    assert.equal(await visible(page, '#stale'), true);
-    assert.equal(await text(page, '#stale'), `# ${message}`);
-    assert.equal(await eta(page), null);
+async function showsFailure({ page, open }) {
+  const message = "couldn't load the shipping data — please try again later.";
+  await open('?block=3030&sku=rainbow-pro');
+  assert.equal(await visible(page, '#stale'), true);
+  assert.equal(await text(page, '#stale'), `# ${message}`);
+  assert.equal(await eta(page), null);
 
-    await mark(page);
-    await page.fill('#order-input', '3030');
-    await track(page);
-    assert.equal(await visible(page, '#form-error'), true);
-    assert.equal(await text(page, '#form-error'), message);
-    assert.equal(await reloaded(page), false);
-    assert.equal(query(page), '?block=3030&sku=rainbow-pro', 'a reload can still find the order');
-  }, { answer, ignore: /Failed to load resource/ });
+  await mark(page);
+  await page.fill('#order-input', '3030');
+  await track(page);
+  assert.equal(await visible(page, '#form-error'), true);
+  assert.equal(await text(page, '#form-error'), message);
+  assert.equal(await reloaded(page), false);
+  assert.equal(query(page), '?block=3030&sku=rainbow-pro', 'a reload can still find the order');
 }
+for (const [name, answer] of failures) {
+  browse(`data.json fails: ${name}`, showsFailure, { answer, ignore: /Failed to load resource/ });
+}
+
+browse('data.json fails: no answer within 20 seconds', async ({ page, open }) => {
+  await page.addInitScript(() => { // a hundred times faster
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => { window.waited = ms; return timeout(ms / 100); };
+  });
+  await showsFailure({ page, open });
+  assert.equal(await page.evaluate(() => window.waited), 20000);
+}, { answer: () => {} });
 
 browse('drops that cannot be used are left out, and the rest still show', async ({ page, open }) => {
   await open('?block=3230&sku=black-max');
@@ -566,26 +590,17 @@ for (const sku of HOSTILE_NAMES) {
 }
 
 const IMG = '<img src=x onerror=ran=1>';
-// Chrome's date parser skips text in brackets, so these are valid dates too.
-const hostileDate = (date) => `${date} (${IMG})`;
-
-browse('hostile dates read as plain text', async ({ page, open }) => {
-  await open('?block=3115&sku=foo');
-  assert.deepEqual(
-    await page.locator('#spark-wrap text').allTextContents(),
-    ['3015', hostileDate('2026-02-19'), hostileDate('2026-02-21')],
-  );
-  assert.equal(await page.locator('.log__date').first().textContent(), hostileDate('2026-02-21'));
-  assert.ok((await text(page, '#meta-line')).startsWith(`last drop: ${hostileDate('2026-02-21')}`));
-  assert.deepEqual(await injected(page), CLEAN);
-}, {
-  drops: [...DROPS, drop(hostileDate('2026-02-19'), 'Foo', 2990, 2995), drop(hostileDate('2026-02-21'), 'Foo', 2995, 3015)],
-});
-
-browse('a drop with hostile order numbers is left out', async ({ page, open }) => {
-  await open();
-  assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
-  assert.equal(await page.locator('[role=radio]', { hasText: 'foo' }).count(), 0);
-  assert.equal(await page.locator('.log__range').first().textContent(), '3140xx → 3200xx');
-  assert.deepEqual(await injected(page), CLEAN);
-}, { drops: [...DROPS, drop('2026-02-22', 'Foo', IMG, IMG)] });
+const HOSTILE_ROWS = {
+  // Chrome's date parser skips text in brackets, so it takes this for a date.
+  'a hostile date': drop(`2026-02-22 (${IMG})`, 'Foo', 3300, 3310),
+  'hostile order numbers': drop('2026-02-22', 'Foo', IMG, IMG),
+};
+for (const [name, row] of Object.entries(HOSTILE_ROWS)) {
+  browse(`a drop with ${name} is left out`, async ({ page, open }) => {
+    await open();
+    assert.match(await text(page, '#meta-line'), /^last drop: 2026-02-21 /);
+    assert.equal(await page.locator('[role=radio]', { hasText: 'foo' }).count(), 0);
+    assert.equal(await page.locator('.log__range').first().textContent(), '3140xx → 3200xx');
+    assert.deepEqual(await injected(page), CLEAN);
+  }, { drops: [...DROPS, row] });
+}

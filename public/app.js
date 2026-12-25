@@ -200,7 +200,11 @@ function readState(skus) {
 function writeState(sel) {
   try {
     localStorage.setItem(LS_KEY, JSON.stringify({ block: sel.block, sku: slug(sel.sku) }));
-  } catch { /* storage blocked or full: the URL still carries the order */ }
+  } catch {
+    // Storage blocked or full. The URL still carries the order; an older one
+    // left in storage would come back on the next visit.
+    try { localStorage.removeItem(LS_KEY); } catch { /* blocked */ }
+  }
   const q = new URLSearchParams();
   q.set('block', sel.block);
   q.set('sku', slug(sel.sku));
@@ -244,14 +248,19 @@ $('#order-form').addEventListener('submit', (e) => {
 
 // ---------- data ----------
 
-const usableDrop = (d) => typeof d?.sku === 'string' && Number.isFinite(Date.parse(d.date))
+// Date.parse alone is too kind: Chrome reads 2026-09-31 as 1 October.
+const isDay = (s) => Number.isFinite(Date.parse(s)) && fmtDate(new Date(s)) === s;
+const usableDrop = (d) => typeof d?.sku === 'string' && isDay(d.date)
   && Number.isInteger(d.from) && Number.isInteger(d.to);
 
 // The contents of data.json, or null if there is nothing to show. A drop that
 // cannot be used is left out, as the parser leaves out a line it cannot read.
 async function loadData() {
   try {
-    const res = await fetch('data.json', { cache: 'no-store' });
+    const res = await fetch('data.json', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout?.(20000), // older browsers just wait
+    });
     const { updated, drops } = await res.json();
     const usable = drops.filter(usableDrop);
     return res.ok && Number.isFinite(Date.parse(updated)) && usable.length > 0
