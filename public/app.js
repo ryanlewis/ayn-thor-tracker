@@ -26,12 +26,9 @@ const shortSku = (s) => s.replace('Clear Purple', 'CP');
 // size, and at 460 and scaled up on anything wider.
 const chartWidth = () => Math.max(240, Math.min(460, $('#chart-wrap').clientWidth));
 
-// Room for 15 characters beside a bar. The end of a name says as much as the
-// start ("max 512"), so it is the middle that goes.
-const barLabel = (sku) => {
-  const s = shortSku(sku).toLowerCase();
-  return s.length > 15 ? `${s.slice(0, 7)}…${s.slice(-7)}` : s;
-};
+// There is room for 17 characters beside a bar. A longer name runs on over more
+// lines rather than being cut: what sets two models apart can be anywhere in it.
+const labelLines = (label) => label.match(/\S.{0,16}(?!\S)|\S{1,17}/gu) ?? [];
 
 function renderChart(drops, sel) {
   const packs = [...frontiers(drops)].sort((a, b) => b[1] - a[1]);
@@ -40,10 +37,18 @@ function renderChart(drops, sel) {
   const labelW = 128;
   const labelGap = W < 460 ? 7 : 10; // "rainbow max 512 *" only just fits on a phone
   const rightPad = 48;
-  const pitch = 26;
   const barH = 12;
-  const top = sel ? 30 : 14;
-  const axisY = top + packs.length * pitch + 6;
+  const lineH = 13;
+  let y = sel ? 30 : 14;
+  const bars = packs.map(([sku, f], i) => {
+    const mine = sel && sku === sel.sku;
+    const lines = labelLines(shortSku(sku).toLowerCase() + (mine ? ' *' : ''));
+    const extra = Math.max(0, lines.length - 2) * lineH; // two lines fit in the usual 26
+    const bar = { f, lines, mine, first: i === 0, y: y + extra / 2 };
+    y += 26 + extra;
+    return bar;
+  });
+  const axisY = y + 6;
   const H = axisY + 26;
 
   const { lo, hi, step, x } = chartScale(packs.map(([, f]) => f), sel?.block, { W, labelW, rightPad });
@@ -54,15 +59,14 @@ function renderChart(drops, sel) {
   }
 
   let rows = '';
-  packs.forEach(([sku, f], i) => {
-    const y = top + i * pitch;
-    const mine = sel && sku === sel.sku;
-    const fill = mine ? 'var(--fg)' : i === 0 ? 'var(--fg-2)' : 'var(--fg-3)';
+  for (const { f, lines, mine, first, y } of bars) {
+    const fill = mine ? 'var(--fg)' : first ? 'var(--fg-2)' : 'var(--fg-3)';
     const labelFill = mine ? 'var(--fg)' : 'var(--fg-2)';
-    rows += `<text x="${labelW - labelGap}" y="${y + barH - 2}" text-anchor="end" font-size="11" fill="${labelFill}">${esc(barLabel(sku))}${mine ? ' *' : ''}</text>
+    const label = lines.map((line, i) => `<text x="${labelW - labelGap}" y="${y + barH - 2 + (i - (lines.length - 1) / 2) * lineH}" text-anchor="end" font-size="11" fill="${labelFill}">${esc(line)}</text>`);
+    rows += `${label.join('')}
       <rect x="${x(lo)}" y="${y}" width="${Math.max(1, x(f) - x(lo))}" height="${barH}" fill="${fill}"/>
       <text x="${x(f) + 6}" y="${y + barH - 2}" font-size="11" fill="var(--fg-1)">${esc(f)}</text>`;
-  });
+  }
 
   let marker = '';
   if (sel) {
@@ -71,13 +75,12 @@ function renderChart(drops, sel) {
     const line = (y1, y2) => `<line x1="${mx}" y1="${y1}" x2="${mx}" y2="${y2}" stroke="var(--fg)" stroke-width="1" stroke-dasharray="5 4"/>`;
     // The line stops short of any frontier number in its way.
     let from = 16;
-    packs.forEach(([, f], i) => {
+    for (const { f, y } of bars) {
       const left = x(f) + 6;
-      if (mx < left - 3 || mx > left + String(f).length * 7 + 3) return;
-      const y = top + i * pitch;
+      if (mx < left - 3 || mx > left + String(f).length * 7 + 3) continue;
       if (y - 3 > from) marker += line(from, y - 3);
       from = y + barH + 3;
-    });
+    }
     marker += `${line(from, axisY)}
       <text x="${anchor === 'end' ? mx - 6 : mx}" y="11" text-anchor="${anchor}" font-size="11" fill="var(--fg)">you: ${sel.block}xx</text>`;
   }

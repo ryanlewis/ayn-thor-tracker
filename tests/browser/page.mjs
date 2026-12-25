@@ -134,6 +134,7 @@ const checked = (page) => names(page.getByRole('radio', { checked: true }));
 const disabled = (page) => names(page.getByRole('radio', { disabled: true }));
 const query = (page) => new URL(page.url()).search;
 const storage = (page) => page.evaluate(() => ({ ...localStorage }));
+const unspaced = (s) => s.replace(/\s/g, '');
 const chartText = (page) => page.locator('#chart-wrap text').allTextContents();
 
 // What the eta box says, or null when it is hidden.
@@ -619,7 +620,7 @@ for (const sku of HOSTILE_NAMES) {
     if (name.startsWith('black ')) await chip(page, 'black').click();
     await track(page);
 
-    assert.ok((await chartText(page)).includes(`${name.slice(0, 7)}…${name.slice(-7)} *`)); // no room for more
+    assert.ok(unspaced((await chartText(page)).join('')).includes(unspaced(`${name} *`))); // over several lines
     assert.ok((await page.locator('#log-wrap td').allTextContents()).includes(`${name} *`));
     assert.equal(await page.getAttribute('#spark-wrap svg', 'aria-label'), `${sku} frontier over time`);
     assert.equal(await text(page, '#spark-title'), `${name} over time`);
@@ -866,7 +867,11 @@ const LONG_NAMES = [
   ...LINKED,
   drop('2026-02-19', LONG_NAME, 2990, 2995),
   drop('2026-02-21', LONG_NAME, 2995, 3015),
-  drop('2026-02-21', 'Superlongunbrokenmodelname', 2995, 3020),
+  drop('2026-02-21', 'Superlongunbrokenmodelnamethatneverends', 2995, 3014), // three lines, next to three
+  drop('2026-02-19', 'Superlongunbrokenmodelnamethatneverends', 2990, 2995),
+  drop('2026-02-21', 'Midnight Max 512', 2995, 3021), // 16 characters: just fits
+  drop('2026-02-21', 'Jade Green Max 512', 2995, 3022), // too long, and hard to tell
+  drop('2026-02-21', 'Jade Grey Max Pro 512', 2995, 3023), // from this one
 ];
 const PHONES = [320, 390];
 const WIDTHS = [...PHONES, 1280];
@@ -876,6 +881,8 @@ const chartSvg = (page) => page.locator('#chart-wrap svg');
 // Everything wrong with how the charts' text is laid out on the screen.
 const badChartText = () => {
   const bad = [];
+  // Boxes are a little taller than the letters in them.
+  const letters = ({ left, right, top, bottom }) => ({ left, right, top: top + 1, bottom: bottom - 1 });
   const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
   for (const svg of document.querySelectorAll('#chart-wrap svg, #spark-wrap svg')) {
     const box = svg.getBoundingClientRect();
@@ -890,7 +897,7 @@ const badChartText = () => {
       }
     }
     texts.forEach((a, i) => texts.slice(i + 1).forEach((b) => {
-      if (hit(a.box, b.box)) bad.push(`${a.text} overlaps ${b.text}`);
+      if (hit(letters(a.box), letters(b.box))) bad.push(`${a.text} overlaps ${b.text}`);
     }));
   }
   return bad;
@@ -921,8 +928,22 @@ for (const width of WIDTHS) {
     await atWidth(page, width);
     await open('?block=3115&sku=limited-edition-forest-green-max-512');
     assert.deepEqual(await page.evaluate(badChartText), []);
-    assert.ok((await chartText(page)).includes('limited…max 512 *'), 'both ends of the name survive');
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'no sideways scrolling');
+    const chart = await chartText(page);
+    assert.ok(chart.includes('midnight max 512'), 'on one line where there is room');
+    for (const lines of [
+      ['jade green max', '512'],
+      ['jade grey max pro', '512'],
+      ['superlongunbroken', 'modelnamethatneve', 'rends'],
+      ['limited edition', 'forest green max', '512 *'],
+    ]) {
+      const i = chart.indexOf(lines[0]);
+      assert.deepEqual(chart.slice(i, i + lines.length), lines, 'nothing of a name is lost');
+    }
+    const scrollWidth = () => page.evaluate(() => document.documentElement.scrollWidth);
+    assert.equal(await scrollWidth(), width, 'no sideways scrolling');
+    await open('?block=3115&sku=superlongunbrokenmodelnamethatneverends');
+    assert.equal(await scrollWidth(), width);
+    assert.deepEqual(await page.evaluate(badChartText), []);
   }, { drops: LONG_NAMES });
 
   browse(`header and latest drops at ${width} px`, async ({ page, open }) => {
