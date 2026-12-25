@@ -45,7 +45,7 @@ export async function update({
   const since = stored.drops.map((d) => d.date).sort()[0];
   const { drops, rejected } = parseDrops(htmlToLines(html), { now, since });
   for (const { line, reason } of rejected) {
-    console.log(warningLine(`Thor row not published, ${reason}: ${line}`));
+    console.log(warningLine(`Thor row not published: ${line} (${reason})`));
   }
   if (drops.length === 0) {
     console.error('parsed zero drops — page format may have changed; keeping last good data.json');

@@ -20,15 +20,16 @@ function decodeEntities(s) {
 // Tags that start a new line on the page. A raw newline does not: in HTML it
 // is only a space.
 const BLOCK_TAG_RE =
-  /<\/?(?:br|p|div|h[1-6]|ul|ol|li|dl|dt|dd|table|tr|section|article|header|footer|main|nav|form|hr|blockquote)\b[^>]*>/gi;
+  /<\/?(?:br|p|div|h[1-6]|ul|ol|li|dl|dt|dd|table|tr|section|article|header|footer|main|nav|form|hr|blockquote)\b[^<>]*>/gi;
 
 const HIDDEN_RE =
-  /<!--(?:-?>|[\s\S]*?(?:-->|$))|<(script|style|template)\b[\s\S]*?<\/\1>/gi;
+  /<!--(?:-?>|[\s\S]*?(?:-->|$))|<(script|style|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;
 // A row, then a source line that starts with a date: there is no telling a
-// heading from a remark about the row without that line break.
-const NEXT_DAY_RE = /(?<=\dxx)(?:\s|<\/?[a-z][^>]*>)+(?=\d{4}[/.\-年])/gi;
-// Every row starts with "AYN", but one after a date stays with the date.
-const NEXT_ROW_RE = / (?=AYN )(?<!^\W*\d{4}[^a-z]*)/i;
+// heading from a remark about the row without that line break. In a table there
+// is no telling at all, so not across cells.
+const NEXT_DAY_RE = /(?<=\dxx)(?:\s|<\/?(?!t[dh]\b)[a-z][^<>]*>)+(?=\d{4}[/.\-年])/gi;
+// Every row starts with "AYN", but the first one after a date stays with it.
+const NEXT_ROW_RE = / (?=AYN )(?<!^\W*\d{4}(?:(?!\bAYN\b).)*)/i;
 
 export function htmlToLines(html) {
   return html
@@ -36,7 +37,7 @@ export function htmlToLines(html) {
     .replace(NEXT_DAY_RE, (gap) => (gap.includes('\n') ? '<br>' : gap))
     .replace(/\s+/g, ' ')
     .replace(BLOCK_TAG_RE, '\n')
-    .replace(/<\/?[a-z!][^>]*>/gi, ' ')
+    .replace(/<\/?[a-z!][^<>]*>/gi, ' ')
     .split('\n')
     .flatMap((l) =>
       decodeEntities(l)
@@ -51,28 +52,35 @@ export function htmlToLines(html) {
 }
 
 // A date heading: year, month, day with "/", ".", "-" or 年月日, then the rest.
-const HEADING_RE = /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)\s*日?\s*(.*)$/;
-// A row for a product on the page: a name, then one or two order numbers, well
-// typed or not. A Thor name may hold no number but 512, as "Dec 8" is no model:
-// add a new one here. Other names take up to three digits.
-const PRODUCT_ROW_RE =
-  /^AYN (?:Thor|Odin)(?:(?!\b(?:AYN|Thor)\b)[a-z ()[\]-]|(?<!\d)(?:512|(?<!^AYN Thor[^:]*)\d{1,3})(?!\d))*: *(?:\d{3,5}x*|\d+x+)(?:[ \-–—]+(?:\d{3,5}x*|\d+x+))?[ \-–—]*$/i;
-const ENTRY_RE = /^AYN Thor (.+?)\s*:\s*(\d{4})xx\s*-{1,2}\s*(\d{4})xx$/i;
+const HEADING_RE =
+  /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)[日号]?[^\p{L}\p{N}]*(.*)$/u;
+// The only words that may follow the date: any other may make it a sentence.
+const HEADING_WORDS_RE =
+  /^(?:(?:updated?|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?)[^\p{L}\p{N}]*)*$/iu;
+// Digits that are no date: order numbers, "3284xx" or "3284xx--3300", and the
+// 512 of a model name. Any digit left over may be one.
+const NO_DATE_RE = /\d{2,5}xx(?: *[-–—~]+ *\d{4})?|512/gi;
+const ROW_RE = /^AYN [^:/]+: *\d{4}xx *-{1,2} *\d{4}xx/i;
+// The name of another product may hold any number.
+const OTHER_NAME_RE = /^AYN (?!Thor)[a-z][^:]*/i;
+const mayHoldDate = (s) =>
+  /\p{N}/u.test((ROW_RE.test(s) ? s.replace(OTHER_NAME_RE, '') : s).replace(NO_DATE_RE, ''));
+const ENTRY_RE =
+  /^AYN Thor ((?:(?!\b(?:AYN|Thor)\b)[a-z ()[\]-]|512)+?) ?: *(\d{4})xx *-{1,2} *(\d{4})xx$/i;
 // A line that seems to give Thor order numbers: reported when it is not read.
-const THOR_ROW_RE = /\b(?:AYN)?Thor\b.*(?:: *\d|\d\s*x|\d{4} *-+ *\d{4})/i;
+const THOR_ROW_RE = /^(?:(?!\b(?:AYN)?Thor\b).)*\b(?:AYN)?Thor\b.*?(?:: *\d|\d *x|\d{4} *-+ *\d{4})/i;
 
 const CHINA_OFFSET_MS = 8 * 3600 * 1000;
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
 
 // What a line does to the current day: { date, rest } sets it, { problem } ends
-// it, null leaves it. We accept only the headings and rows we know; any other
-// line with a digit may be a date. A row refused for that can still be added
+// it, null leaves it. We accept only the headings we know, and any other line
+// that may hold a date ends the day. A row refused for that can still be added
 // later, but a wrongly dated one stays.
 function readDay(line, { now, since }) {
-  if (PRODUCT_ROW_RE.test(line) || !/\p{N}/u.test(line)) return null;
+  if (!mayHoldDate(line)) return null;
   const [, y, mo, d, rest] = HEADING_RE.exec(line.replace(/^[* ]+|[* ]+$/g, '')) ?? [];
-  // After the date: nothing, one word ("update") or a row.
-  if (!y || !(/^(?:\(?\p{L}+\)?)?[.:]?$/u.test(rest) || PRODUCT_ROW_RE.test(rest))) {
+  if (!y || !(HEADING_WORDS_RE.test(rest) || (ROW_RE.test(rest) && !mayHoldDate(rest)))) {
     return { problem: 'not a date heading we can read' };
   }
   const date = `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;

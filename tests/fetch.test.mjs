@@ -43,7 +43,7 @@ test('good rows are merged and written, bad ones only warned about', async (t) =
   const r = await run(t, BAD + GOOD);
   assert.equal(r.code, 0);
   assert.deepEqual(r.out, [
-    '::warning::Thor row not published, after "2026/1/5", date before our history starts (2026-06-15): AYN Thor Black Max: 3300xx--3310xx',
+    '::warning::Thor row not published: AYN Thor Black Max: 3300xx--3310xx (after "2026/1/5", date before our history starts (2026-06-15))',
     'parsed 1 drops across 1 SKUs; 1 new',
   ]);
   assert.equal(
@@ -120,8 +120,12 @@ test('text from the page cannot start a workflow command', async (t) => {
   const r = await run(t, `${GOOD}<p>AYN Thor 1234xx&#10;::error::x&#13;%0A::set-env::${'y'.repeat(9999)}</p>`);
   assert.equal(r.code, 0);
   assert.equal(r.out.length, 2);
-  assert.match(r.out[0], /^::warning::Thor row not published, unreadable row: AYN Thor 1234xx ::error::x %250A::set-env::y+$/);
+  assert.match(r.out[0], /^::warning::Thor row not published: AYN Thor 1234xx ::error::x %250A::set-env::y+$/);
   assert.ok(r.out[0].length < 400);
+
+  // The line that ended the day may be long: the row still shows.
+  const long = await run(t, `${GOOD}<p>Dec 9 ${'y'.repeat(999)}</p><p>AYN Thor White Pro: 3300xx--3310xx</p>`);
+  assert.match(long.out[0], /AYN Thor White Pro: 3300xx--3310xx/);
 });
 
 test('run as a script, the exit code reaches the shell', () => {

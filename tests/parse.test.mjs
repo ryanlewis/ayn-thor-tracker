@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { htmlToLines, parseDrops, mergeDrops, normaliseSku } from '../scripts/parse.mjs';
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
@@ -102,7 +103,8 @@ const under = (heading, opts) =>
 test('reads the usual ways to write a year-month-day heading', () => {
   for (const heading of [
     '2026/12/8', '2026/12/08', '2026.12.8', '2026-12-8', '2026. 12. 8.', '2026 / 12 / 8',
-    '2026/</strong><strong>12/8', '**2026/12/8**', '2026/12/8 update', '2026/12/8:', '2026/12/8 (Tue)',
+    '2026/</strong><strong>12/8', '**2026/12/8**', '2026/12/8 update', '2026/12/8 Updated.', '2026/12/8:', '2026/12/8,',
+    '2026/12/8 (Tue)', '2026/12/8, Tuesday', '2026/12/8 - Wed - updated',
     '2026年12月8日', '２０２６／１２／８', '&#8203;2026&#x200B;/12/8\u200b', 'Read\nme</p><p>2026/12/8',
   ]) {
     const { drops, rejected } = under(heading);
@@ -121,6 +123,9 @@ test('any other line with a digit in it ends the day', () => {
     'Update 2026/12/8', 'Orders placed in the week before 2026/12/8', '2026/12/1 preorders are delayed',
     '2026/12/8 AYN orders are paused until 10:30', '2026/12/8 AYN Thor orders are paused until 10:30',
     '2026/12/8-12/10', '2026/12/8 to 2026/12/10', '2026/12/8 (Batch 2)', '2026/12/8 AYN Thor and Odin 3 2026/12/10',
+    '2026/12/8 shipped', '2026/12/8 shipping update', '2026/12/1 delayed', '2026/12/8th',
+    '2026/12/1 preorders AYN Thor units ship soon', '2026/12/1 delayed: AYN orders', '2026/12/1 preorders AYN Thor',
+    '2026/12/1 update: AYN orders are paused', '2026/12/1 orders\nAYN Thor will follow',
     // other ways to write a date
     '12–8–2026', 'Shipment list 9/1/26', '8<sup>th</sup> December', '更新Dec 8', 'Shipping Updates 12/8', '12/2026',
     '2026&#8203;12&#8203;8', 'Dec&shy;ember 8', 'Dec 8, 2026', '8 December', 'Déc 8', 'Tuesday 8th', '12/8', '12/8/2026',
@@ -134,14 +139,17 @@ test('any other line with a digit in it ends the day', () => {
     'AYN Thor shipping Dec 8: 3 models', 'AYN Thor shipping: 12/8', 'AYN Thor update: 20261208', 'AYN Odin shipping: 2026/12',
     'AYN Odin shipping: 2026-12', 'AYN Thor 2026 12 8: 3284xx--3300xx',
     'AYN Thor Dec 8: 3284xx--3300xx', 'AYN Thor 12-8: 3284xx--3300xx', 'AYN Thor Max 1TB: 3284xx--3300xx',
-    'AYN Odin 12/8: 3284xx--3300xx', 'AYN Odin 2026 12 8: 3284xx--3300xx',
+    'AYN Odin 12/8: 3284xx--3300xx', 'AYN Odin 3 Max: 3284xx--3300xx Dec 9', 'AYN Thor shipping: 1208',
+    'AYN Thor2026: 3284xx--3300xx', 'AYN 2026.12.9: 3284xx--3300xx',
+    'AYN orders are paused since Dec 8', '2026/12/8 <12/9>', '2026/12/8 updates', 'AYN Thor Max 5120: 3284xx--3300xx',
+    'AYN Thor shipping: 2026-1208', 'AYN Odin Dec 8: 2026', 'AYN Odin3 Max: 2054--2099', 'AYN Thor Black Max: 3284xx--2026/12/9',
     'AYN Thor 12/8/2026: 3284xx--3300xx', 'AYN Thor Dec 8, 2026: 3284xx--3300xx', 'AYN Thor 12月8日: 3284xx--3300xx',
     'AYN Thor Black Max: 3284xx--3300xx 2026/12/9', '2026/12/1 AYN preorders are delayed',
     // characters that become digits, or hide some
-    '2026/12/1²', '2026/12/1①', '2026/12/1*2', '2026/12/8 -->', 'Dec ⑧',
+    '2026/12/1²', '2026/12/1①', '2026/12/1*2', 'Dec ⑧',
     // notes that are no date at all
     'Batch 7', 'Batch 1-2', '3-5 days', '1-2 business days', 'Part 1/2', '24/7 support', 'Odin 3.5 Max',
-    '© 2026 AYN', '2026', 'Batch ②', 'AYN Thor Black Max: 3284xx--3300xx <- new',
+    '© 2026 AYN', '2026', 'Batch ②',
   ]) {
     const { drops, rejected } = under(line);
     assert.deepEqual(drops.map((d) => d.date), ['2026-12-04'], line);
@@ -153,9 +161,17 @@ test('any other line with a digit in it ends the day', () => {
 
 test('lines without a digit, other products and mistyped rows do not end a day', () => {
   for (const [line, warnings] of [
-    ['Shipping daily', 0], ['AYN Thor', 0], ['AYN Odin 3 Portal Max 512 Black: 3211xx--3216xx', 0],
-    ['AYN Odin3 Max: 2054--2099', 0], ['AYN Thor White Pro: 3284xx--33xx', 1], ['AYN Thor White Pro: 3284', 1],
-    ['AYN Thor White Pro: 3284xx—3300xx', 1], ['AYN Odin 3 Portal Max [1TB]: 3211xx', 0],
+    ['Shipping daily', 0], ['AYN Thor', 0], ['AYN Thor Max 512', 0],
+    // other products, whatever their name
+    ['AYN Odin 3 Portal Max 512 Black: 3211xx--3216xx', 0], ['AYN Pocket Max 1024: 3210xx--3252xx', 0],
+    ['AYN Odin 3.5 Max [1TB]: 3210xx-- 3252xx', 0], ['AYN Loki (16+512): 3210xx--3252xx (restock)', 0],
+    // Thor rows we can't read, refused alone
+    ['AYN Thor White Pro: 3284xx--33xx', 1], ['AYN Thor White Pro: 3284xx--3300', 1],
+    ['AYN Thor White Pro: 3284xx—3300xx', 1], ['AYN Thor White Pro: 3284xx~3300xx', 1],
+    ['AYN Thor White Pro: 3284xx--3300xx.', 1], ['AYN Thor White Pro (512): 3284xx--3300xx (restock)', 1],
+    ['AYN Thor White Pro 3284xx--3300xx', 1], ['Thor White Pro: 3284xx--3300xx', 1],
+    ['AYN Thor White Pro: 3284xx--3300xx, 3310xx--3320xx', 1], ['AYN Thor White Pro: 3284xx--3300xx <- new', 1],
+    ['AYN Thor Black/White Pro: 3284xx--3300xx', 1],
   ]) {
     const { drops, rejected } = parse(
       `<p>2026/12/8</p><p>${line}</p><p>AYN Thor Black Max: 3284xx--3300xx</p>`,
@@ -187,7 +203,7 @@ test('random junk never moves a row to another day', () => {
   ];
   // With a digit, and not starting with a year or like a row.
   const junk = () => {
-    const s = Array.from({ length: 1 + random(8) }, () => pick(bits)).join('') + pick(['8', '12/8', '2026']);
+    const s = Array.from({ length: 1 + random(8) }, () => pick(bits)).join('') + pick([' 8', '12/8', ' 26']);
     return /AYN|^\D*\d{4}/.test(s.replace(/<[^>]+>|&#8203;|&\w+;|\s/g, '')) ? `on 8 ${s}` : s;
   };
   let read = 0;
@@ -295,17 +311,46 @@ test('text run together never makes a false model name', () => {
   assert.deepEqual(drops, [{ date: '2026-12-08', sku: 'Black Max', from: 3284, to: 3300 }]);
 });
 
-test('several days in one block are told apart by their line breaks', () => {
+test('several days in one block are told apart by their line breaks, but not across cells', () => {
   const lines = [
     '2026/12/4', 'AYN Thor Black Max: 3284xx--3300xx', '2026/12/8', 'AYN Thor White Pro: 3300xx--3310xx',
   ];
   for (const html of [
     `<pre>${lines.join('\n')}</pre>`,
-    `<table><tr>\n<td>${lines.join('</td>\r\n  <td>')}</td></tr></table>`,
+    `<div><span>${lines.join('</span>\r\n  <span>')}</span></div>`,
   ]) {
     assert.deepEqual(parse(html).drops.map((d) => `${d.date} ${d.sku}`), [
       '2026-12-04 Black Max', '2026-12-08 White Pro',
     ]);
+  }
+  // In a table the date may belong to the row before it.
+  for (const cell of ['td', 'th']) {
+    const cells = `<tr>\n<${cell}>${lines.join(`</${cell}>\n<${cell}>`)}</${cell}>\n</tr>`;
+    const { drops, rejected } = parse(`<table>${cells}</table>`);
+    assert.deepEqual(drops, []);
+    assert.equal(rejected.length, 2);
+  }
+});
+
+test('no input makes the parser hang', () => {
+  const n = 50_000;
+  for (const [name, html] of Object.entries({
+    'numbers in a name': `<p>AYN Odin ${'512 '.repeat(n)}</p>`,
+    'numbers in a Thor name': `<p>AYN Thor ${'512 '.repeat(n)}</p>`,
+    'order numbers': `<p>AYN Odin: ${'3284xx - '.repeat(n)}</p>`,
+    'words after a date': `<p>2026/12/8 ${'update '.repeat(n)}8</p>`,
+    'weekdays after a date': `<p>2026/12/8 ${'mon'.repeat(n)}8</p>`,
+    'spaces after a date': `<p>2026/12/8 ${'- '.repeat(n)}8</p>`,
+    'product names': `<p>2026/12/8 ${'AYN Thor '.repeat(n)}8</p>`,
+    'Thor on one line': `<p>${'Thor '.repeat(n)}</p>`,
+    'stars': `<p>${'* '.repeat(n)}8</p>`,
+    'line breaks after a row': `3284xx${'<b>\n'.repeat(n)}`,
+    'open tags': '<a'.repeat(n),
+    'open comments': '<!--'.repeat(n),
+    'open scripts': '<script>'.repeat(n),
+  })) {
+    // vm can stop a regex that runs away.
+    assert.doesNotThrow(() => runInNewContext('go()', { go: () => parse(html) }, { timeout: 5000 }), name);
   }
 });
 
