@@ -115,7 +115,7 @@ test('rows under an unreadable date are rejected, not given the day before', () 
   for (const heading of [
     'Dec 8, 2026', '8 December', '12/8', '12/8/2026', '12月8日', '2026 12 8', '20261208',
     '2026/12', '206/12/8', '2026/12/123', '2026/12/8-12/10', '2026/12/8 to 2026/12/10',
-    'Update 2026/12/8', 'AYN shipping 2026/12/8',
+    'Update 2026/12/8', 'AYN shipping 2026/12/8', 'Shipped on Dec 8th', '2026/12/1 preorders are delayed',
   ]) {
     const { drops, rejected } = under(heading);
     assert.deepEqual(drops.map((d) => d.date), ['2026-12-04'], heading);
@@ -133,7 +133,10 @@ test('the next good heading ends a rejected day', () => {
 });
 
 test('ordinary text and other products do not end a day', () => {
-  for (const text of ['Batch 7', 'Shipping daily', 'AYN Odin 3.5 Max Maroon: 2054xx--2099xx']) {
+  for (const text of [
+    'Batch 7', 'Shipping daily', 'Please allow 3-5 days for tracking', 'Orders may ship in 2 parcels',
+    'AYN Odin 3.5 Max Maroon: 2054xx--2099xx', 'AYN Odin 3.5 Max: 2054--2099',
+  ]) {
     const { drops, rejected } = parse(
       `<p>2026/12/8</p><p>${text}</p><p>AYN Thor Black Max: 3284xx--3300xx</p>`,
     );
@@ -190,15 +193,45 @@ test('block tags start a new line, closed or not', () => {
   }
 });
 
-test('text run together on one line never makes a false model name', () => {
+test('a day and its rows on one line are still told apart', () => {
+  const day = [
+    '2026/12/8',
+    'AYN Thor Black Max: 3284xx--3300xx',
+    'AYN Odin3 Black Max: 3284xx--3300xx',
+    'AYN Thor White Pro: 3300xx--3310xx',
+    '2026/12/9',
+    'AYN Thor Black Max: 3300xx--3310xx',
+  ];
+  for (const html of [
+    `<p>${day.join('\n')}</p>`,
+    `<pre>${day.join('\n')}</pre>`,
+    `<table><tr>\n<td>${day.join('</td>\n<td>')}</td>\n</tr></table>`,
+  ]) {
+    const { drops, rejected } = parse(html);
+    assert.deepEqual(drops, [
+      { date: '2026-12-08', sku: 'Black Max', from: 3284, to: 3300 },
+      { date: '2026-12-08', sku: 'White Pro', from: 3300, to: 3310 },
+      { date: '2026-12-09', sku: 'Black Max', from: 3300, to: 3310 },
+    ]);
+    assert.deepEqual(rejected, []);
+  }
+});
+
+test('an unreadable date on the same line as a row ends the day too', () => {
+  for (const date of ['Dec 8:', '2026/12/8-12/10']) {
+    const { drops, rejected } = parse(
+      `<p>2026/12/4</p><p>${date} AYN Thor Black Max: 3284xx--3300xx</p><p>AYN Thor White Pro: 3300xx--3310xx</p>`,
+    );
+    assert.deepEqual(drops, [], date);
+    assert.equal(rejected.length, 2, date);
+  }
+});
+
+test('text run together never makes a false model name', () => {
   const { drops, rejected } = parse(
-    `<p>2026/12/8
-     AYN Thor Black Max: 3284xx--3300xx</p>
-     <p>AYN Thor Black Pro: 3284xx--3300xx
-     AYN Thor White Pro: 3300xx--3310xx</p>`,
+    '<p>2026/12/8</p><p>AYN Thor Black Pro: soon AYN Thor White Pro: 3300xx--3310xx</p>',
   );
-  assert.deepEqual(drops, [{ date: '2026-12-08', sku: 'Black Max', from: 3284, to: 3300 }]);
-  assert.equal(rejected.length, 1);
+  assert.deepEqual(drops, []);
   assert.equal(rejected[0].reason, 'unreadable row');
 });
 

@@ -30,6 +30,9 @@ function decodeEntities(s) {
 const BLOCK_TAG_RE =
   /<\/?(?:br|p|div|h[1-6]|ul|ol|li|table|tr|section|article|header|footer|main|nav|form|hr|blockquote)\b[^>]*>/gi;
 
+// Where one row ends and the next row or date follows on the same line.
+const ROW_END_RE = /(?<=\d\s?xx) (?=AYN |\d{4}[/.\-年])/i;
+
 export function htmlToLines(html) {
   return html
     .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
@@ -37,24 +40,33 @@ export function htmlToLines(html) {
     .replace(BLOCK_TAG_RE, '\n')
     .replace(/<[^>]+>/g, ' ')
     .split('\n')
-    .map((l) =>
+    .flatMap((l) =>
       decodeEntities(l)
         .replace(/[（）：－　]/g, (ch) => FULLWIDTH.get(ch))
         .replace(/\s+/g, ' ')
-        .trim(),
+        .trim()
+        .split(ROW_END_RE),
     )
     .filter(Boolean);
 }
 
 // Year first, then "/", ".", "-" or 年月日 between the numbers, then any text.
 const HEADING_RE = /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)\s*日?\s*(.*)$/;
-// Anything else that may be meant as a date: a 20xx year or "12/8", or a month
-// name on a line with a number.
-const DATE_LIKE_RE = /(?<!\d)20\d\d|(?<!\d)\d{1,2}\s*[/.\-月]\s*\d{1,2}(?!\d)/;
 const MONTH_RE =
-  /(?<![a-z])(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])/i;
-const looksLikeDate = (s) => DATE_LIKE_RE.test(s) || (/\d/.test(s) && MONTH_RE.test(s));
-const PRODUCT_ROW_RE = /^AYN\b.*\d\s*xx/i;
+  /(?<![a-z])(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])/gi;
+const PRODUCT_RE = /\bAYN (?:Thor|Odin).*/i;
+
+// Words left once a date is taken out: few in a heading, many in a sentence.
+const otherWords = (s) =>
+  s.replace(MONTH_RE, '').replace(/\d(?:st|nd|rd|th)\b|[年月日]/gi, '').match(/\p{L}+/gu)?.length ?? 0;
+
+// Any other short text that may be meant as a date: a 20xx year, "12/8", "Dec 8".
+function looksLikeDate(line) {
+  const s = line.replace(PRODUCT_RE, '');
+  const date = /(?<!\d)20\d\d|(?<!\d)\d{1,2}\s*[/.\-月]\s*\d{1,2}(?!\d)/.test(s);
+  return (date || (/\d/.test(s) && s.search(MONTH_RE) >= 0)) && otherWords(s) <= 2;
+}
+
 const ENTRY_RE = /^AYN Thor ([^:]+?)\s*:\s*(\d{4})xx\s*-{1,2}\s*(\d{4})xx$/i;
 // A line about the Thor with an order number in it, readable or not.
 const THOR_ROW_RE = /^(?=.*\b(?:AYN)?Thor\b).*(?:\d{4}|\d\s*x)/i;
@@ -67,13 +79,12 @@ const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
 function readHeading(line, { now, since }) {
   const text = line.normalize('NFKC').replace(/[*]/g, '').trim();
   const m = HEADING_RE.exec(text);
-  if (!m) {
-    if (!looksLikeDate(text) || PRODUCT_ROW_RE.test(text)) return null;
-    return { problem: 'unreadable date' };
-  }
+  if (!m) return looksLikeDate(text) ? { problem: 'unreadable date' } : null;
   const [, y, mo, d, rest] = m;
-  // More numbers may be a second date ("2026/12/8-12/10"), unless it is a row.
-  if (/\d/.test(rest) && !/^AYN\b/i.test(rest)) return { problem: 'unreadable date' };
+  // Between the date and any row, one word is fine ("update"). More may be a
+  // second date ("2026/12/8-12/10") or a sentence about some other day.
+  const extra = rest.replace(PRODUCT_RE, '');
+  if (/\d/.test(extra) || otherWords(extra) > 1) return { problem: 'unreadable date' };
   const date = `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
   if (isoDay(Date.UTC(y, mo - 1, d)) !== date) return { problem: 'impossible date' };
   if (date > isoDay(now + CHINA_OFFSET_MS)) return { problem: 'date in the future' };
