@@ -131,10 +131,15 @@ test('any other line with a digit in it ends the day', () => {
     'AYN Thor Black Max: 3284xx--3300\n2026/12/9', 'AYN Thor Black Max: 3284xx--3300xx (done)\n2026/12/9',
     'AYN Odin3 Max: 2054--2099\n2026/12/9', 'AYN Thor Black Max: 3284xx--3300xx\nDec 9',
     '2026/12/8 AYN Thor White Pro: 3284xx--3300 2026/12/9', 'AYN Thor 2026/12/8: 3284xx--3300xx',
-    'AYN Thor shipping Dec 8: 3 models', 'AYN Thor shipping: 12/8',
+    'AYN Thor shipping Dec 8: 3 models', 'AYN Thor shipping: 12/8', 'AYN Thor update: 20261208', 'AYN Odin shipping: 2026/12',
+    'AYN Odin shipping: 2026-12', 'AYN Thor 2026 12 8: 3284xx--3300xx',
+    'AYN Thor 12/8/2026: 3284xx--3300xx', 'AYN Thor Dec 8, 2026: 3284xx--3300xx', 'AYN Thor 12月8日: 3284xx--3300xx',
+    'AYN Thor Black Max: 3284xx--3300xx 2026/12/9', '2026/12/1 AYN preorders are delayed',
+    // characters that become digits, or hide some
+    '2026/12/1²', '2026/12/1①', '2026/12/1*2', '2026/12/8 -->', 'Dec ⑧',
     // notes that are no date at all
     'Batch 7', 'Batch 1-2', '3-5 days', '1-2 business days', 'Part 1/2', '24/7 support', 'Odin 3.5 Max',
-    '© 2026 AYN', '2026', 'Batch ②',
+    '© 2026 AYN', '2026', 'Batch ②', 'AYN Thor Black Max: 3284xx--3300xx <- new',
   ]) {
     const { drops, rejected } = under(line);
     assert.deepEqual(drops.map((d) => d.date), ['2026-12-04'], line);
@@ -148,6 +153,7 @@ test('lines without a digit, other products and mistyped rows do not end a day',
   for (const [line, warnings] of [
     ['Shipping daily', 0], ['AYN Thor', 0], ['AYN Odin 3 Portal Max 512 Black: 3211xx--3216xx', 0],
     ['AYN Odin3 Max: 2054--2099', 0], ['AYN Thor White Pro: 3284xx--33xx', 1], ['AYN Thor White Pro: 3284', 1],
+    ['AYN Thor White Pro: 3284xx—3300xx', 1], ['AYN Odin 3 Portal Max [1TB]: 3211xx', 0],
   ]) {
     const { drops, rejected } = parse(
       `<p>2026/12/8</p><p>${line}</p><p>AYN Thor Black Max: 3284xx--3300xx</p>`,
@@ -180,7 +186,7 @@ test('random junk never moves a row to another day', () => {
   // With a digit, and not starting with a year or like a row.
   const junk = () => {
     const s = Array.from({ length: 1 + random(8) }, () => pick(bits)).join('') + pick(['8', '12/8', '2026']);
-    return /^AYN|^\D*\d{4}/.test(s.replace(/<[^>]+>|&#8203;|&\w+;|\s/g, '')) ? `on ${s}` : s;
+    return /AYN|^\D*\d{4}/.test(s.replace(/<[^>]+>|&#8203;|&\w+;|\s/g, '')) ? `on 8 ${s}` : s;
   };
   let read = 0;
   for (let i = 0; i < 4000; i++) {
@@ -280,11 +286,45 @@ test('a day and its rows on one line are still told apart', () => {
 });
 
 test('text run together never makes a false model name', () => {
-  const { drops, rejected } = parse(
-    '<p>2026/12/8</p><p>AYN Thor Black Pro: soon AYN Thor White Pro: 3300xx--3310xx</p>',
+  const { drops } = parse(
+    `<p>2026/12/8</p><p>AYN Thor White Pro sold out
+     AYN Thor Black Max: 3284xx--3300xx</p><p>AYN Thor Black Pro and Thor Lite: 3300xx--3310xx</p>`,
   );
-  assert.deepEqual(drops, []);
-  assert.equal(rejected[0].reason, 'unreadable row');
+  assert.deepEqual(drops, [{ date: '2026-12-08', sku: 'Black Max', from: 3284, to: 3300 }]);
+});
+
+test('several days in one block are told apart by their line breaks', () => {
+  const lines = [
+    '2026/12/4', 'AYN Thor Black Max: 3284xx--3300xx', '2026/12/8', 'AYN Thor White Pro: 3300xx--3310xx',
+  ];
+  for (const html of [
+    `<pre>${lines.join('\n')}</pre>`,
+    `<table><tr>\n<td>${lines.join('</td>\r\n  <td>')}</td></tr></table>`,
+  ]) {
+    assert.deepEqual(parse(html).drops.map((d) => `${d.date} ${d.sku}`), [
+      '2026-12-04 Black Max', '2026-12-08 White Pro',
+    ]);
+  }
+});
+
+test('hidden text is not read', () => {
+  const row = '<p>AYN Thor White Pro: 3300xx--3310xx</p>';
+  for (const hidden of [
+    '<!-- <strong>2026/12/8</strong> -->', '<template><p>2026/12/8</p></template>',
+    '<!-- <script> --><!-- 2026/12/8 </script> -->', '<!--><!-- <p>2026/12/8</p> -->',
+  ]) {
+    assert.deepEqual(parse(`<p>2026/12/4</p>${hidden}${row}`).drops.map((d) => d.date), ['2026-12-04'], hidden);
+  }
+  assert.deepEqual(parse(`<p>2026/12/4</p><!--><p>2026/12/8</p><!-- x -->${row}`).drops.map((d) => d.date), ['2026-12-08']);
+  assert.deepEqual(parse(`<p>2026/12/4</p><!-- <p>2026/12/8</p>${row}`).drops, []);
+});
+
+test('a "<" that starts no tag swallows nothing', () => {
+  const { drops } = parse(
+    `<p>2026/12/4</p><p>AYN Thor Black Max: 3284xx--3300xx <- new</p>
+     <p>2026/12/8</p><p>AYN Thor White Pro: 3300xx--3310xx</p>`,
+  );
+  assert.deepEqual(drops, [{ date: '2026-12-08', sku: 'White Pro', from: 3300, to: 3310 }]);
 });
 
 test('Thor rows that cannot be read are reported', () => {

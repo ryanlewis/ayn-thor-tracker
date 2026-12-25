@@ -22,33 +22,40 @@ function decodeEntities(s) {
 const BLOCK_TAG_RE =
   /<\/?(?:br|p|div|h[1-6]|ul|ol|li|dl|dt|dd|table|tr|section|article|header|footer|main|nav|form|hr|blockquote)\b[^>]*>/gi;
 
-// Where one row ends and the next one follows on the same line.
-const ROW_END_RE = /(?<=\d\s?xx) (?=AYN )/i;
+const HIDDEN_RE =
+  /<!--(?:-?>|[\s\S]*?(?:-->|$))|<(script|style|template)\b[\s\S]*?<\/\1>/gi;
+// A row, then a source line that starts with a date: there is no telling a
+// heading from a remark about the row without that line break.
+const NEXT_DAY_RE = /(?<=\dxx)(?:\s|<\/?[a-z][^>]*>)+(?=\d{4}[/.\-年])/gi;
+// Every row starts with "AYN", but one after a date stays with the date.
+const NEXT_ROW_RE = / (?=AYN )(?<!^\W*\d{4}[^a-z]*)/i;
 
 export function htmlToLines(html) {
   return html
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(HIDDEN_RE, ' ')
+    .replace(NEXT_DAY_RE, (gap) => (gap.includes('\n') ? '<br>' : gap))
     .replace(/\s+/g, ' ')
     .replace(BLOCK_TAG_RE, '\n')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<\/?[a-z!][^>]*>/gi, ' ')
     .split('\n')
     .flatMap((l) =>
       decodeEntities(l)
+        .replace(/\p{No}/gu, ' $& ') // "1²" must not become "12"
         .normalize('NFKC') // full-width punctuation and digits
         .replace(/\p{Cf}/gu, '') // zero-width characters
         .replace(/\s+/g, ' ')
         .trim()
-        .split(ROW_END_RE),
+        .split(NEXT_ROW_RE),
     )
     .filter(Boolean);
 }
 
 // A date heading: year, month, day with "/", ".", "-" or 年月日, then the rest.
 const HEADING_RE = /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)\s*日?\s*(.*)$/;
-// A row for a product on the page, order numbers well typed or not.
-const PRODUCT_ROW_RE = /^AYN (?:Thor|Odin)[^:]*: *\d{3,}x*[^\p{L}\d]*\d*x*[^\p{L}\d]*$/iu;
-const FULL_DATE_RE = /\d{4}\D{1,3}\d{1,2}\D{1,3}\d{1,2}(?!\d)/;
-const isProductRow = (s) => PRODUCT_ROW_RE.test(s) && !FULL_DATE_RE.test(s);
+// A row for a product on the page: a name with no number over three digits and
+// no second product in it, then one or two order numbers, well typed or not.
+const PRODUCT_ROW_RE =
+  /^AYN (?:Thor|Odin)(?:(?!\b(?:AYN|Thor)\b)[a-z ()[\]-]|(?<!\d)\d{1,3}(?!\d))*: *(?:\d{3,5}x*|\d+x+)(?:[ \-–—]+(?:\d{3,5}x*|\d+x+))?[ \-–—]*$/i;
 const ENTRY_RE = /^AYN Thor (.+?)\s*:\s*(\d{4})xx\s*-{1,2}\s*(\d{4})xx$/i;
 // A line that seems to give Thor order numbers: reported when it is not read.
 const THOR_ROW_RE = /\b(?:AYN)?Thor\b.*(?:: *\d|\d\s*x|\d{4} *-+ *\d{4})/i;
@@ -61,10 +68,10 @@ const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
 // line with a digit may be a date. A row refused for that can still be added
 // later, but a wrongly dated one stays.
 function readDay(line, { now, since }) {
-  if (isProductRow(line) || !/\p{N}/u.test(line)) return null;
-  const [, y, mo, d, rest] = HEADING_RE.exec(line.replace(/[*]/g, '').trim()) ?? [];
+  if (PRODUCT_ROW_RE.test(line) || !/\p{N}/u.test(line)) return null;
+  const [, y, mo, d, rest] = HEADING_RE.exec(line.replace(/^[* ]+|[* ]+$/g, '')) ?? [];
   // After the date: nothing, one word ("update") or a row.
-  if (!y || !(/^[^\s\d]*$/.test(rest) || isProductRow(rest))) {
+  if (!y || !(/^(?:\(?\p{L}+\)?)?[.:]?$/u.test(rest) || PRODUCT_ROW_RE.test(rest))) {
     return { problem: 'not a date heading we can read' };
   }
   const date = `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
