@@ -84,14 +84,16 @@ test('fetch errors: exit 1, data.json untouched', async (t) => {
   }
 });
 
-test('a server that stops answering, before or during the body, times out', async (t) => {
+test('a server that stops answering, before or during the body, times out', { timeout: 10_000 }, async (t) => {
   for (const start of [() => {}, (res) => res.write(GOOD)]) {
     const server = createServer((_, res) => start(res));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
     const local = `http://127.0.0.1:${server.address().port}/`;
     const r = await run(t, (_url, init) => fetch(local, init), { timeoutMs: 200 });
-    server.closeAllConnections();
-    server.close();
     assert.equal(r.code, 1);
     assert.match(r.err[0], /^fetch failed: .*timeout/);
     assert.equal(r.after, r.before);
