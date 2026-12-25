@@ -90,8 +90,8 @@ jobs:
             -H "Content-Type: application/json" \
             --data-binary "@$alert" \
             https://notify.rlew.io/v1/notify) || true
-          case "$status" in
-            2??) echo "names_rows=$names_rows" >> "$GITHUB_OUTPUT" ;;
+          case "$status" in # 207 can mean that hubbub delivered nothing
+            200|202) echo "names_rows=$names_rows" >> "$GITHUB_OUTPUT" ;;
             *) echo "::warning::hubbub did not take the alert (HTTP $status)" ;;
           esac
       # Only now are the rows known to have been reported. If this fails, the

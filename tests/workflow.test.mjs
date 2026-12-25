@@ -194,7 +194,7 @@ test('a bad row: good rows are committed and deployed, then the job fails, once'
 ${BAD_ROW}
 Why: after "2026/1/5", date before our history starts (2026-06-15)
 
-You will not be told about it again while it stays on the page.
+Later runs stay quiet about it once it is listed in scripts/refused-rows.json.
 
 AYN's page: https://www.ayntec.com/pages/shipment-dashboard
 This run: ${RUN_URL}`,
@@ -205,6 +205,16 @@ This run: ${RUN_URL}`,
   assert.equal(second.ok, true);
   assert.deepEqual(second.alerts, []);
   assert.equal(second.calls.length, 2); // still installs and deploys
+});
+
+test('no step may fail quietly', () => {
+  assert.doesNotMatch(WORKFLOW, /continue-on-error/);
+});
+
+test('a long line above a bad row is shortened, not the reason', (t) => {
+  const { runJob } = setup(t);
+  const { alerts: [alert] } = runJob(pageWith(row(`2026/1/5 ${'updated '.repeat(40)}`, BAD)));
+  assert.match(alert.message, /\nWhy: after "2026\/1\/5 updated [^"\n]*…", date before our history starts \(2026-06-15\)\n/);
 });
 
 test('no bad row: green and silent', (t) => {
@@ -319,7 +329,7 @@ test('a failed fetch, or a script that dies, has an alert that fits', (t) => {
 
 test('an alert hubbub did not take is sent again next time', (t) => {
   const page = pageWith(row('2026/1/5', BAD));
-  for (const down of [{ fail: 'curl', http: '000' }, { http: '502' }, { http: '401' }, { http: '302' }]) {
+  for (const down of [{ fail: 'curl', http: '000' }, { http: '502' }, { http: '401' }, { http: '302' }, { http: '207' }]) {
     const { runJob, onRemote } = setup(t);
     const r = runJob(page, down);
     assert.equal(r.failedStep, FAIL_STEP); // red for the reason it had

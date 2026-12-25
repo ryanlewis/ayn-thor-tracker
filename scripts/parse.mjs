@@ -72,6 +72,8 @@ const THOR_ROW_RE = /^(?:(?!\b(?:AYN)?Thor\b).)*\b(?:AYN)?Thor\b.*?(?:: *\d|\d *
 
 const CHINA_OFFSET_MS = 8 * 3600 * 1000;
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+// Short enough that the words after a quoted line still fit in the alert.
+const quote = (s) => `"${[...s].length > 60 ? `${[...s].slice(0, 59).join('')}…` : s}"`;
 
 // What a line does to the current day: { date, rest } sets it, { problem } ends
 // it, null leaves it. We accept only the headings we know, and any other line
@@ -108,7 +110,7 @@ export function parseDrops(lines, { now, since }) {
     const day = readDay(line, { now, since });
     if (day) {
       date = day.date;
-      undated = day.problem && `after "${line}", ${day.problem}`;
+      undated = day.problem && `after ${quote(line)}, ${day.problem}`;
     }
     const row = day?.rest ?? line;
     const e = ENTRY_RE.exec(row);

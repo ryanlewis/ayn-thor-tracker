@@ -46,8 +46,8 @@ for (const { line, reason } of rows.slice(0, ROWS_SHOWN)) {
 }
 if (rows.length > ROWS_SHOWN) parts.push(`and ${rows.length - ROWS_SHOWN} more`);
 if (!problem) {
-  const them = rows.length === 1 ? 'it again while it stays' : 'them again while they stay';
-  parts.push(`You will not be told about ${them} on the page.`);
+  const listed = rows.length === 1 ? 'it once it is' : 'them once they are';
+  parts.push(`Later runs stay quiet about ${listed} listed in scripts/refused-rows.json.`);
 }
 parts.push(
   "AYN's page: https://www.ayntec.com/pages/shipment-dashboard\n" +
