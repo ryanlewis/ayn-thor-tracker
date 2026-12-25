@@ -85,7 +85,9 @@ function renderChart(drops, sel) {
       <text x="${anchor === 'end' ? mx - 6 : mx}" y="11" text-anchor="${anchor}" font-size="11" fill="var(--fg)">you: ${sel.block}xx</text>`;
   }
 
-  $('#chart-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Shipping frontier per model">
+  const said = `how far each model has shipped, furthest first: ${packs.map(([sku, f]) => `${sku.toLowerCase()} ${f}xx`).join(', ')}.`
+    + (sel ? ` your order is ${sel.block}xx.` : '');
+  $('#chart-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(said)}">
     <line x1="${labelW}" y1="${axisY}" x2="${W - rightPad + 20}" y2="${axisY}" stroke="var(--rule)"/>
     ${ticks}${rows}${marker}</svg>`;
 }
@@ -119,7 +121,9 @@ function renderSpark(drops, sku) {
   path += ` H ${x(t1)}`;
 
   $('#spark-title').textContent = `${sku.toLowerCase()} over time`;
-  $('#spark-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(sku)} frontier over time">
+  const reached = series.slice(1).find((p) => p.frontier === f1).date;
+  const said = `${sku.toLowerCase()} went from ${f0}xx on ${series[0].date} to ${f1}xx on ${reached}. latest drop for any model: ${dates[dates.length - 1]}.`;
+  $('#spark-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(said)}">
     <line x1="${padL}" y1="${base}" x2="${W - padR + 40}" y2="${base}" stroke="var(--rule)"/>
     <path d="${path}" fill="none" stroke="var(--fg)" stroke-width="1.5"/>
     <text x="${x(t1) + 6}" y="${y(f1) + 4}" font-size="11" fill="var(--fg-1)">${esc(f1)}</text>

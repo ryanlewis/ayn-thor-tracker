@@ -622,7 +622,7 @@ for (const sku of HOSTILE_NAMES) {
 
     assert.ok(unspaced((await chartText(page)).join('')).includes(unspaced(`${name} *`))); // over several lines
     assert.ok((await page.locator('#log-wrap td').allTextContents()).includes(`${name} *`));
-    assert.equal(await page.getAttribute('#spark-wrap svg', 'aria-label'), `${sku} frontier over time`);
+    assert.ok((await page.getAttribute('#spark-wrap svg', 'aria-label')).startsWith(`${name} went from `));
     assert.equal(await text(page, '#spark-title'), `${name} over time`);
     const estimate = await eta(page);
     assert.equal(estimate.detail[0], `${name} frontier: 3015xx · you: 3115xx · 100 blocks to go`);
@@ -793,6 +793,22 @@ browse('announcements: no data', async ({ page, open }) => {
   await open();
   assert.deepEqual(await said(page), ["couldn't load the shipping data — please try again later."]);
 }, { answer: (route) => route.fulfill({ body: '' }) });
+
+browse('charts: a screen reader hears what they show', async ({ page, open }) => {
+  const pack = 'how far each model has shipped, furthest first: black max 3200xx, white max 3050xx, '
+    + 'clear purple max 512 3030xx, jade pro 3015xx, rainbow pro 3000xx, black lite 2960xx.';
+  const hears = (name) => page.getByRole('img', { name, exact: true }).waitFor();
+  await open();
+  await hears(pack);
+  await open('?block=3030&sku=rainbow-pro');
+  await hears(`${pack} your order is 3030xx.`);
+  await hears('rainbow pro went from 2940xx on 2026-02-01 to 3000xx on 2026-02-19. latest drop for any model: 2026-02-21.');
+});
+
+browse('charts: old orders published again do not change when a model got there', async ({ page, open }) => {
+  await open('?block=3030&sku=rainbow-pro');
+  assert.match(await page.getAttribute('#spark-wrap svg', 'aria-label'), /to 3000xx on 2026-02-19\. latest drop for any model: 2026-02-23\.$/);
+}, { drops: [...DROPS, drop('2026-02-23', 'Rainbow Pro', 2930, 2950)] });
 
 browse('latest drops: a table with column headers', async ({ page, open }) => {
   await open();
