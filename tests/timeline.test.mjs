@@ -95,6 +95,7 @@ test('90-day simulation: trims, pause, new SKU, climbing order numbers', () => {
     const { drops: parsed, rejected } = parseDrops(htmlToLines(pageHtml(visible)), {
       now: t,
       since: history[0].date,
+      history,
     });
     assert.ok(parsed.length > 0, `${date}: parsed something`);
     assert.deepEqual(rejected, [], `${date}: nothing rejected`);

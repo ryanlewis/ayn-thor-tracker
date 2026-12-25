@@ -4,6 +4,7 @@
 //   "AYN Thor White Max（512）: 2580xx--2627xx"
 // Full-width punctuation, &nbsp; and duplicate lines appear inconsistently in
 // the wild, so everything is normalised to plain ASCII text before matching.
+import { COLORS, DAY } from '../public/lib.js';
 
 const NAMED = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"' };
 
@@ -72,6 +73,8 @@ const THOR_ROW_RE = /^(?:(?!\b(?:AYN)?Thor\b).)*\b(?:AYN)?Thor\b.*?(?:: *\d|\d *
 
 const CHINA_OFFSET_MS = 8 * 3600 * 1000;
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+// Short enough that the words after a quoted line still fit in the alert.
+const quote = (s) => `"${[...s].length > 60 ? `${[...s].slice(0, 59).join('')}…` : s}"`;
 
 // What a line does to the current day: { date, rest } sets it, { problem } ends
 // it, null leaves it. We accept only the headings we know, and any other line
@@ -90,16 +93,65 @@ function readDay(line, { now, since }) {
   return { date, rest };
 }
 
-// "White Max (512)" / "White Max(512)" -> "White Max 512"; unknown names pass
-// through untouched — new SKUs are data, not errors.
+// AYN's own names, found by their words: "Pro black" is "Black Pro".
+const MODELS = ['Lite', 'Base', 'Pro', 'Max'];
+const nameKey = (name) => name.toLowerCase().match(/512|[a-z]+/g)?.sort().join(' ');
+const KNOWN_NAMES = new Map(
+  COLORS.flatMap((c) => MODELS.flatMap((m) => [`${c} ${m}`, `${c} ${m} 512`])).map((n) => [nameKey(n), n]),
+);
+
+// "White Max (512)" / "white max 512GB" -> "White Max 512"; unknown names pass
+// through — new SKUs are data, not errors. Doing it twice changes nothing more:
+// a stored name must read back as itself. Hence nested brackets stay.
 export function normaliseSku(raw) {
-  return raw.replace(/\(\s*512\s*\)/, ' 512').replace(/\s+/g, ' ').trim();
+  const name = raw
+    .replace(/\s+/g, ' ')
+    .replace(/512(?: ?GB?(?![a-z]))*( ?[)\]])?(?: ?GB?(?![a-z]))*/gi, '512$1')
+    .replace(/(?:\( ?512 ?\)|\[ ?512 ?\])(?! ?[)\]])/g, ' 512 ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return KNOWN_NAMES.get(nameKey(name)) ?? name;
+}
+
+// How many blocks a row may lie beyond what the history shows. The line has
+// never risen by more than 235 in a day, or 409 in 30 days. A mistyped thousands
+// digit adds 1000 to a number that has been up to 290 behind the line.
+const HEADROOM = 600;
+// Once the line is over 30 days old, this many for each day of its age. Over a
+// month or more it has risen by up to 13 a day.
+const HEADROOM_PER_DAY = 20;
+
+// Why a row's order numbers cannot be right, if so. A `to` that is too high
+// would stay as the model's frontier for good. The line is where the second
+// model stood on the row's date: one wrong row cannot move that, and a refused
+// row does not become plausible while it stays on the page. Its age counts from
+// the day that model got there, not from the newest row: when AYN starts again
+// after a long silence, the first row must not lock out the other models. Only
+// stored rows count, so rows of one fetch cannot vouch for each other.
+function implausible({ date, sku, from, to }, history) {
+  // A stored row is on the site: refusing it now would only raise a false alert.
+  if (history.some((d) => d.date === date && d.sku === sku && d.from === from && d.to === to)) return undefined;
+  if (to < from) return 'order numbers run backwards';
+  const tops = new Map(); // the row that took each model furthest
+  for (const d of history) {
+    if (d.date <= date && !(tops.get(d.sku)?.to >= d.to)) tops.set(d.sku, d);
+  }
+  // Of two models level with each other, the one that got there first is the line.
+  const line = [...tops.values()].sort((a, b) => b.to - a.to || b.date.localeCompare(a.date))[1];
+  if (!line) return undefined; // too little to judge by
+  const age = (Date.parse(date) - Date.parse(line.date)) / DAY;
+  const highest = line.to + Math.max(HEADROOM, HEADROOM_PER_DAY * age);
+  if (to > highest) return `order numbers too high: at most ${highest}xx was expected on ${date}`;
+  const lowest = Math.min(...history.map((d) => d.from)) - HEADROOM;
+  if (from < lowest) return `order numbers too low: at least ${lowest}xx was expected`;
+  return undefined;
 }
 
 // `now` (ms) and `since` (YYYY-MM-DD, the first stored date) bound the dates we
 // believe: merged drops are never removed, so a mistyped year would stay for
-// good. Thor rows we cannot read or date come back in `rejected`.
-export function parseDrops(lines, { now, since }) {
+// good. `history`, the stored drops, bounds the order numbers likewise. Thor rows
+// we cannot read, date or believe come back in `rejected`.
+export function parseDrops(lines, { now, since, history = [] }) {
   const drops = [];
   const rejected = [];
   let date;
@@ -108,12 +160,15 @@ export function parseDrops(lines, { now, since }) {
     const day = readDay(line, { now, since });
     if (day) {
       date = day.date;
-      undated = day.problem && `after "${line}", ${day.problem}`;
+      undated = day.problem && `after ${quote(line)}, ${day.problem}`;
     }
     const row = day?.rest ?? line;
     const e = ENTRY_RE.exec(row);
     if (e && date) {
-      drops.push({ date, sku: normaliseSku(e[1]), from: Number(e[2]), to: Number(e[3]) });
+      const drop = { date, sku: normaliseSku(e[1]), from: Number(e[2]), to: Number(e[3]) };
+      const reason = implausible(drop, history);
+      if (reason) rejected.push({ line: row, reason });
+      else drops.push(drop);
     } else if (THOR_ROW_RE.test(row)) {
       rejected.push({ line: row, reason: date || day ? 'unreadable row' : undated });
     }

@@ -64,7 +64,11 @@ function setup(t) {
     writeFileSync(join(bin, tool), `#!/bin/bash
 echo "${tool} $* | key:\${HUBBUB_KEY:+seen} | $(git --git-dir=${remote} log -1 --format=%s main)" >> "${dir}/calls"
 if [ ${tool} = curl ]; then
-  for a; do case $a in @*) echo "$(<"\${a#@}")" >> "${dir}/alerts";; esac; done
+  for a; do
+    case $a in @*) echo "$(<"\${a#@}")" >> "${dir}/alerts";; esac
+    if [ "$last" = -o ]; then echo "$ANSWER" > "$a"; fi
+    last=$a
+  done
   printf %s "\${HTTP:-200}"
 fi
 [ "$FAIL" != ${tool} ]
@@ -86,8 +90,9 @@ globalThis.fetch = async () => {
   cpSync(join(REPO, 'scripts'), join(seed, 'scripts'), { recursive: true });
   mkdirSync(join(seed, 'public'));
   // Frozen data: a new drop from AYN must not be able to fail these tests.
-  copyFileSync(join(REPO, 'tests/fixtures/data-2026-08-15.json'), join(seed, 'public/data.json'));
+  copyFileSync(join(REPO, 'tests/fixtures/data-2026-12-25.json'), join(seed, 'public/data.json'));
   writeFileSync(join(seed, 'scripts/refused-rows.json'), '{}\n');
+  copyFileSync(join(REPO, 'public/lib.js'), join(seed, 'public/lib.js')); // used by parse.mjs
   copyFileSync(join(REPO, 'package.json'), join(seed, 'package.json'));
   git('init', '-q', '--bare', '-b', 'main', remote);
   git('init', '-q', '-b', 'main', seed);
@@ -99,10 +104,11 @@ globalThis.fetch = async () => {
   const onRemote = (path) => git(`--git-dir=${remote}`, 'show', `main:${path}`);
   const head = () => git(`--git-dir=${remote}`, 'rev-parse', 'main');
   // One run of the job in a fresh checkout. `fail` breaks one tool, `http` is
-  // hubbub's answer, `sha` the commit the run was started for.
+  // hubbub's answer, `channels` what it says of each channel, `sha` the commit
+  // the run was started for.
   function runJob(
     page,
-    { fail = '', http = '200', sha = head(), vars = VARS, secrets = SECRETS, steps = readSteps(WORKFLOW) } = {},
+    { fail = '', http = '200', channels = {}, sha = head(), vars = VARS, secrets = SECRETS, steps = readSteps(WORKFLOW) } = {},
   ) {
     const work = join(dir, `run${++runs}`);
     const temp = join(dir, `temp${runs}`);
@@ -144,7 +150,7 @@ globalThis.fetch = async () => {
         );
         const r = spawnSync(join(bin, 'bash'), ['-e', join(temp, 'step.sh')], {
           cwd: work, encoding: 'utf8',
-          env: { ...env, FAIL: fail, HTTP: http, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...stepEnv },
+          env: { ...env, FAIL: fail, HTTP: http, ANSWER: typeof channels === 'string' ? channels : JSON.stringify({ result: 'x', request_id: 'ok', channels }), RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...stepEnv },
         });
         for (const l of readFileSync(output, 'utf8').split('\n').filter(Boolean)) {
           outputs[l.slice(0, l.indexOf('='))] = l.slice(l.indexOf('=') + 1);
@@ -194,7 +200,7 @@ test('a bad row: good rows are committed and deployed, then the job fails, once'
 ${BAD_ROW}
 Why: after "2026/1/5", date before our history starts (2026-06-15)
 
-You will not be told about it again while it stays on the page.
+Later runs stay quiet about it once it is listed in scripts/refused-rows.json.
 
 AYN's page: https://www.ayntec.com/pages/shipment-dashboard
 This run: ${RUN_URL}`,
@@ -205,6 +211,30 @@ This run: ${RUN_URL}`,
   assert.equal(second.ok, true);
   assert.deepEqual(second.alerts, []);
   assert.equal(second.calls.length, 2); // still installs and deploys
+});
+
+test('a row with an implausible order number is left out and named', (t) => {
+  const { runJob, onRemote } = setup(t);
+  const page = pageWith(GOOD, '<p>AYN Thor black MAX: 3284xx--8396xx</p>');
+  const r = runJob(page);
+  assert.equal(r.failedStep, FAIL_STEP);
+  assert.match(
+    r.alerts[0].message,
+    /\nAYN Thor black MAX: 3284xx--8396xx\nWhy: order numbers too high: at most 4058xx was expected on 2026-12-05\n/,
+  );
+  assert.match(onRemote('public/data.json'), /"from":3397,"to":3499/);
+  assert.doesNotMatch(onRemote('public/data.json'), /8396/);
+  assert.equal(runJob(page).ok, true);
+});
+
+test('no step may fail quietly', () => {
+  assert.doesNotMatch(WORKFLOW, /continue-on-error/);
+});
+
+test('a long line above a bad row is shortened, not the reason', (t) => {
+  const { runJob } = setup(t);
+  const { alerts: [alert] } = runJob(pageWith(row(`2026/1/5 ${'updated '.repeat(40)}`, BAD)));
+  assert.match(alert.message, /\nWhy: after "2026\/1\/5 updated [^"\n]*…", date before our history starts \(2026-06-15\)\n/);
 });
 
 test('no bad row: green and silent', (t) => {
@@ -319,7 +349,8 @@ test('a failed fetch, or a script that dies, has an alert that fits', (t) => {
 
 test('an alert hubbub did not take is sent again next time', (t) => {
   const page = pageWith(row('2026/1/5', BAD));
-  for (const down of [{ fail: 'curl', http: '000' }, { http: '502' }, { http: '401' }, { http: '302' }]) {
+  for (const down of [{ fail: 'curl', http: '000' }, { http: '502' }, { http: '401' }, { http: '302' },
+    { http: '207', channels: { ok: 'failed: ok', queued: 'disabled' } }, { http: '207', channels: 'ok' }]) {
     const { runJob, onRemote } = setup(t);
     const r = runJob(page, down);
     assert.equal(r.failedStep, FAIL_STEP); // red for the reason it had
@@ -333,6 +364,15 @@ test('an alert hubbub did not take is sent again next time', (t) => {
     const third = runJob(page);
     assert.equal(third.ok, true);
     assert.deepEqual(third.alerts, []);
+  }
+});
+
+test('a mixed answer counts when a channel has the alert', (t) => {
+  const page = pageWith(row('2026/1/5', BAD));
+  for (const status of ['ok', 'queued']) {
+    const { runJob } = setup(t);
+    assert.equal(runJob(page, { http: '207', channels: { mail: 'disabled', phone: status } }).failedStep, FAIL_STEP);
+    assert.equal(runJob(page).ok, true);
   }
 });
 

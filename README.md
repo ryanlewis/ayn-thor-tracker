@@ -16,9 +16,11 @@ Not affiliated with AYN. Estimates only — extrapolated from published ranges.
 
 ### Parsing
 
-The page is a flat list of paragraphs: a `YYYY/M/D` date heading, then lines like `AYN Thor White Max（512）: 2580xx--2627xx`. Text is normalised first (full-width punctuation, `&nbsp;`, whitespace), then matched; unknown model names are treated as new SKUs, not errors. See `scripts/parse.mjs` and the quirks covered in `tests/parse.test.mjs`.
+The page is a flat list of paragraphs: a `YYYY/M/D` date heading, then lines like `AYN Thor White Max（512）: 2580xx--2627xx`. Text is normalised first (full-width punctuation, `&nbsp;`, whitespace), then matched. AYN's known colours and models are recognised in any case, word order and spelling of 512 (`PRO black`, `Black Max (512GB)`); other names are treated as new SKUs, not errors. See `scripts/parse.mjs` and the quirks covered in `tests/parse.test.mjs`.
 
 A wrong date would stay for good, so a Thor row that cannot be read or dated with certainty is left out: an impossible date, one in the future or before the stored history, or a row below a line that may be a date but is not a clear heading. Each one is a warning on the workflow run.
+
+So is a row whose order numbers cannot be right: a range that runs backwards, a `to` too far above the line on the row's date, or a `from` more than 600 blocks below the lowest ever seen. The line is where the second-highest model stood in the stored history, so one wrong row cannot move it. Too far is 600 blocks or, once that model has stood there for over 30 days, 20 for each day of it. A row that is already stored is never refused. If AYN really does jump further, raise `HEADROOM` in `scripts/parse.mjs`.
 
 The first time such a row turns up, the run also fails and sends an alert, after the good rows are committed and deployed. Once the alert is accepted, the row goes into `scripts/refused-rows.json` and does not alert again; an alert that is not accepted is sent again by the next run. The jobs keep that file up to date: do not add rows by hand, or they never alert.
 

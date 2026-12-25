@@ -2,9 +2,9 @@
 // Fetch AYN's shipment dashboard, parse the drops, merge into public/data.json.
 // Exit codes: 0 ok, 1 fetch/network error, 2 parsed zero drops (page shape
 // changed?). data.json is left untouched on any non-zero exit so the site
-// keeps serving the last good history. Thor rows we cannot read or date are
-// left out, each with a GitHub Actions warning. refused-rows.json lists the ones
-// update.yml has alerted about, so that each alerts only once.
+// keeps serving the last good history. Thor rows we cannot read, date or
+// believe are left out, each with a GitHub Actions warning. refused-rows.json
+// lists the ones update.yml has alerted about, so that each alerts only once.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { htmlToLines, parseDrops, mergeDrops, serialiseData } from './parse.mjs';
 
@@ -83,7 +83,7 @@ export async function update({
 
   const stored = JSON.parse(readFileSync(dataPath, 'utf8'));
   const since = stored.drops.map((d) => d.date).sort()[0];
-  const { drops, rejected } = parseDrops(htmlToLines(html), { now, since });
+  const { drops, rejected } = parseDrops(htmlToLines(html), { now, since, history: stored.drops });
   for (const { line, reason } of rejected) {
     console.log(warningLine(`Thor row not published: ${line} (${reason})`));
   }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { COLORS } from '../public/lib.js';
 import { htmlToLines, parseDrops, mergeDrops, normaliseSku } from '../scripts/parse.mjs';
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
@@ -76,21 +77,214 @@ test('the saved dashboard page parses to the same 88 drops as before', () => {
   assert.deepEqual(rejected, []);
 });
 
-test('every stored drop passes the date checks', () => {
-  const stored = JSON.parse(
-    readFileSync(new URL('../public/data.json', import.meta.url), 'utf8'),
-  );
-  const block = (n) => String(n).padStart(4, '0');
-  const html = stored.drops
-    .map((d) => `<p>${d.date.replaceAll('-', '/')}</p><p>AYN Thor ${d.sku}: ${block(d.from)}xx--${block(d.to)}xx</p>`)
-    .join('');
-  const { drops, rejected } = parse(html, {
-    now: Date.parse(stored.updated),
-    since: stored.drops[0].date,
-  });
-  assert.ok(drops.length >= 276);
-  assert.deepEqual(drops, stored.drops);
+// Not public/data.json: a new drop must not be able to fail these.
+const HISTORY = JSON.parse(fixture('data-2026-12-25.json')).drops;
+const rowOf = ({ sku, from, to }) => `<p>AYN Thor ${sku}: ${String(from).padStart(4, '0')}xx--${String(to).padStart(4, '0')}xx</p>`;
+const pageOf = (drops) => drops.map((d) => `<p>${d.date.replaceAll('-', '/')}</p>${rowOf(d)}`).join('');
+const parseAfter = (history, drops) => parse(pageOf(drops), { history });
+
+test('no stored row would have been refused on the day it was published', () => {
+  for (const date of new Set(HISTORY.map((d) => d.date))) {
+    const day = HISTORY.filter((d) => d.date === date);
+    const { drops, rejected } = parseAfter(HISTORY.filter((d) => d.date < date), day);
+    assert.deepEqual(rejected, [], date);
+    assert.deepEqual(drops, day);
+  }
+  // nor now, against the whole history
+  assert.deepEqual(parseAfter(HISTORY, HISTORY), { drops: HISTORY, rejected: [] });
+});
+
+test('every row with a mistyped thousands digit would have been refused', () => {
+  const dates = [...new Set(HISTORY.map((d) => d.date))];
+  for (const d of HISTORY.filter((x) => x.date > dates[1])) {
+    const typo = { ...d, to: d.to + 1000 };
+    assert.equal(parseAfter(HISTORY.filter((x) => x.date < d.date), [typo]).drops.length, 0, pageOf([typo]));
+  }
+});
+
+// The two models furthest along on 2026-12-08 are at 3469 and 3458.
+const on8 = (from, to, sku = 'Black Max', date = '2026-12-08') => ({ date, sku, from, to });
+const verdict = (d, history = HISTORY) => parseAfter(history, [d]).rejected[0]?.reason;
+
+test('rows with implausible order numbers are refused, with the reason', () => {
+  const high = 'order numbers too high: at most 4058xx was expected on 2026-12-08';
+  assert.equal(verdict(on8(3284, 8396)), high);
+  assert.equal(verdict(on8(8284, 8396)), high);
+  assert.equal(verdict(on8(3284, 4059)), high);
+  assert.equal(verdict(on8(3284, 4058)), undefined);
+  assert.equal(verdict(on8(3284, 3283)), 'order numbers run backwards');
+  assert.equal(verdict(on8(3284, 3284)), undefined);
+  assert.equal(verdict(on8(1399, 3300)), 'order numbers too low: at least 1400xx was expected');
+  assert.equal(verdict(on8(1400, 3300)), undefined);
+  // a new model is held to the same limits
+  assert.equal(verdict(on8(3469, 3700, 'Solar Flare Ultra')), undefined);
+  assert.equal(verdict(on8(8469, 8700, 'Solar Flare Ultra')), high);
+});
+
+test('implausible rows do not vouch for each other, in any order', () => {
+  const good = on8(3284, 3400);
+  const page = [on8(3400, 4100), good, on8(3400, 4700, 'White Pro'), on8(4100, 4400, 'Rainbow Pro', '2026-12-09')];
+  for (const drops of [page, page.toReversed()]) {
+    const r = parseAfter(HISTORY, drops);
+    assert.deepEqual(r.drops, [good]);
+    assert.equal(r.rejected.length, 3);
+  }
+  // nor does one that got in make room for the next one
+  const got = [...HISTORY, on8(3400, 4050)];
+  assert.match(verdict(on8(4050, 4600, 'White Pro'), got), /at most 4069xx/);
+});
+
+test('a refused row stays refused when the line has moved on', () => {
+  const later = [on8(3400, 4300, 'White Pro', '2027-02-01'), on8(3400, 4300, 'Black Pro', '2027-02-01')];
+  assert.match(verdict(on8(3284, 4396), [...HISTORY, ...later]), /at most 4058xx/);
+});
+
+test('no true row would have been refused after a gap in fetching, however long', () => {
+  const dates = [...new Set(HISTORY.map((d) => d.date))];
+  for (const last of dates.slice(1)) {
+    const later = HISTORY.filter((d) => d.date > last);
+    assert.deepEqual(parseAfter(HISTORY.filter((d) => d.date <= last), later).rejected, [], last);
+  }
+  // the saved page, four months after the saved data
+  const old = JSON.parse(fixture('data-2026-08-15.json')).drops;
+  const { drops, rejected } = parse(fixture('dashboard-2026-12-25.html'), { history: old });
+  assert.equal(drops.length, 88);
   assert.deepEqual(rejected, []);
+});
+
+const DAY = 86400000;
+const plus = (date, days) => new Date(Date.parse(date) + days * DAY).toISOString().slice(0, 10);
+// Fetch a page of these rows after the given history.
+const fetchOn = (date, history, drops) => {
+  const { drops: got, rejected } = parse(pageOf(drops), { history, now: Date.parse(date) + DAY / 2 });
+  return { rejected, history: mergeDrops(history, got).merged };
+};
+
+test('the limit grows with the days since the line was reached, by the date of the row', () => {
+  // White Pro, the second model, reached 3458 on 2026-12-02; the clock is 70 days on
+  const at = (date, to, history = HISTORY) => fetchOn('2027-02-10', history, [on8(3284, to, 'Black Max', date)]).rejected[0]?.reason;
+  const high = (n, date) => `order numbers too high: at most ${n}xx was expected on ${date}`;
+  assert.equal(at('2027-01-01', 4058), undefined); // 30 days: still 600
+  assert.equal(at('2027-01-01', 4059), high(4058, '2027-01-01'));
+  assert.equal(at('2027-02-10', 4858), undefined); // 70 days: 1400
+  assert.equal(at('2027-02-10', 4859), high(4858, '2027-02-10'));
+  assert.equal(at('2026-12-08', 4059), high(4058, '2026-12-08')); // an old row gains nothing from a late fetch
+  // a wrong later date gains no more than the real gap: past today it is refused for the date
+  assert.match(at('2027-02-11', 4059), /date in the future/);
+  // rows that leave the line where it was do not start the days again
+  const lite = on8(3397, 3440, 'Black Lite', '2027-02-08');
+  assert.equal(at('2027-02-10', 4858, [...HISTORY, lite]), undefined);
+  // nor does a row that is published again
+  assert.equal(at('2027-02-10', 4858, [...HISTORY, on8(3400, 3458, 'White Pro', '2027-02-08')]), undefined);
+  // nor does a model that only draws level with one that has long been there
+  const level = [on8(3458, 3469, 'White Pro', '2027-02-08')];
+  assert.equal(at('2027-02-10', 4800, [...HISTORY, ...level]), undefined);
+  // once two models have moved on, they do
+  const moved = [on8(3458, 3600, 'White Pro', '2027-02-08'), on8(3469, 3620, 'Clear Purple Pro', '2027-02-09')];
+  assert.equal(at('2027-02-10', 4300, [...HISTORY, ...moved]), high(4200, '2027-02-10'));
+});
+
+test('no true row is refused when AYN starts again, one model a day, after a long silence', () => {
+  const tops = new Map(HISTORY.map((d) => [d.sku, d.to]));
+  const skus = [...tops.keys()];
+  for (const silence of [30, 60, 90, 180]) {
+    for (let first = 0; first < skus.length; first++) {
+      let history = HISTORY;
+      const page = [];
+      const at = new Map(tops);
+      for (let i = 0; i < 2 * skus.length; i++) {
+        const date = plus('2026-12-04', silence + i);
+        const sku = skus[(first + 5 * i) % skus.length];
+        // The line climbs 20 a day all through the silence, and a model is up
+        // to 290 behind it: as far as any has been.
+        const to = Math.max(at.get(sku) + 1, 3458 + 20 * (silence + i) - ((i * 97) % 291));
+        page.push({ date, sku, from: at.get(sku), to });
+        at.set(sku, to);
+        const r = fetchOn(date, history, page);
+        assert.deepEqual(r.rejected, [], `${silence} days, ${date}`);
+        history = r.history;
+      }
+    }
+  }
+});
+
+test('a stored row is never judged again', () => {
+  // After a long silence one fetch brings them all; from then on the line is
+  // where the second one stands, and the third would be too far above it.
+  const date = '2027-03-04';
+  const page = [on8(3458, 4100, 'White Pro', date), on8(3469, 4150, 'Clear Purple Pro', date), on8(3284, 4900, 'Black Max', date)];
+  const first = fetchOn(date, HISTORY, page);
+  assert.deepEqual(first.rejected, []);
+  assert.deepEqual(fetchOn(date, first.history, page), first);
+  assert.equal(fetchOn(date, first.history, [on8(3284, 4901, 'Black Max', date)]).rejected.length, 1);
+});
+
+test('with too little history to judge, only backwards rows are refused', () => {
+  const one = [{ date: '2026-12-04', sku: 'Black Max', from: 1200, to: 3284 }];
+  assert.equal(verdict(on8(3284, 9000), one), undefined);
+  assert.equal(verdict(on8(100, 3300), one), undefined);
+  assert.equal(verdict(on8(3284, 9000), []), undefined);
+  assert.equal(verdict(on8(3284, 3000), []), 'order numbers run backwards');
+});
+
+test('a known model is recognised in any case, word order and 512 spelling', () => {
+  for (const [sku, names] of Object.entries({
+    'Black Pro': ['black pro', 'Black PRO', 'Pro Black', 'PRO  black', 'Black-Pro', 'Pro (Black)'],
+    'Clear Purple Max': ['Max Clear Purple', 'clear purple MAX', 'Clear-Purple Max'],
+    'Black Max 512': [
+      'Black Max (512GB)', 'Black Max（512GB）', 'Black Max 512GB', 'Black Max 512 gb', 'Black Max (512 GB)', 'Black Max（512G）',
+      'Black Max512', 'Max 512 Black', 'Max (512) Black', 'black max[512]', '512GB Max Black', 'Black 512 Max',
+    ],
+    'White Lite': ['Lite White'], // not seen yet, but both words are known
+  })) {
+    for (const name of names) {
+      const { drops } = parse(`<p>2026/12/8</p><p>AYN Thor ${name}: 3284xx--3300xx</p>`);
+      assert.deepEqual(drops.map((d) => d.sku), [sku], name);
+    }
+  }
+});
+
+test('a new name keeps its brackets in pairs, and normalising it again changes nothing', () => {
+  for (const [raw, sku] of [
+    ['Titanium Max (512GB )', 'Titanium Max 512'],
+    ['Titanium Max ( 512 GB )', 'Titanium Max 512'],
+    ['Titanium Max [512]', 'Titanium Max 512'],
+    ['Titanium Max (512GB version)', 'Titanium Max (512 version)'],
+    ['Titanium Max (new) 512GB', 'Titanium Max (new) 512'],
+    ['Titanium Max (512', 'Titanium Max (512'],
+    ['Black Max (512GB )', 'Black Max 512'],
+    ['Titanium Max ((512GB))', 'Titanium Max ((512))'],
+  ]) {
+    assert.equal(normaliseSku(raw), sku, raw);
+    assert.equal(normaliseSku(sku), sku);
+  }
+
+  // Random names: what the page gives, stored, reads back as the same model.
+  let seed = 20261225;
+  const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
+  const bits = ['512', '512', 'GB', 'gb', 'G', ' ', ' ', '(', ')', '[', ']', '-', 'Black', 'purple', 'Clear', 'Max', 'pro', 'Titanium', 'x', 'Thor', 'AYN'];
+  let read = 0;
+  for (let i = 0; i < 20000; i++) {
+    const raw = Array.from({ length: 1 + (i % 9) }, () => pick(bits)).join('');
+    const once = normaliseSku(raw);
+    assert.equal(normaliseSku(once), once, raw);
+    const [drop] = parse(`<p>2026/12/8</p><p>AYN Thor ${raw}: 3284xx--3300xx</p>`).drops;
+    if (!drop) continue;
+    read++;
+    assert.deepEqual(parse(pageOf([drop])).drops, [drop], raw);
+  }
+  assert.ok(read > 5000, `${read} names read`);
+});
+
+test('a really new name stays a new model, and no stored name changes', () => {
+  for (const name of ['Solar Flare Ultra', 'Black Ultra', 'Titanium Pro', 'Max', 'Purple Max', 'Black White Pro', 'Black Pro Pro']) {
+    assert.equal(normaliseSku(name), name);
+  }
+  assert.equal(normaliseSku('Titanium Max (512GB)'), 'Titanium Max 512');
+  for (const { sku } of HISTORY) assert.equal(normaliseSku(sku), sku);
+  for (const color of COLORS) {
+    for (const model of ['Lite', 'Base', 'Pro', 'Max', 'Max 512']) assert.equal(normaliseSku(`${color} ${model}`), `${color} ${model}`);
+  }
 });
 
 // A good day, then the heading under test with one row below it.
@@ -349,6 +543,7 @@ test('no input makes the parser hang', () => {
     'open tags': '<a'.repeat(n),
     'open comments': '<!--'.repeat(n),
     'open scripts': '<script>'.repeat(n),
+    'brackets in a Thor name': `<p>2026/12/8</p><p>AYN Thor ${'('.repeat(n)}512${')'.repeat(n)}: 3284xx--3300xx</p>`,
   })) {
     // vm can stop a regex that runs away.
     assert.doesNotThrow(() => runInNewContext('go()', { go: () => parse(html) }, { timeout: 5000 }), name);
