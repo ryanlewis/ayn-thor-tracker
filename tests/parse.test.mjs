@@ -152,19 +152,71 @@ test('no true row would have been refused after a gap in fetching, however long'
   assert.deepEqual(rejected, []);
 });
 
-test('the limit grows with the days since the newest stored row, by the date of the row', () => {
-  // newest stored row: 2026-12-04; the clock is at 2027-02-12, 70 days on
-  const at = (date, to) => parse(pageOf([on8(3284, to, 'Black Max', date)]), {
-    history: HISTORY, now: Date.parse('2027-02-12T12:00:00Z'),
-  }).rejected[0]?.reason;
+const DAY = 86400000;
+const plus = (date, days) => new Date(Date.parse(date) + days * DAY).toISOString().slice(0, 10);
+// Fetch a page of these rows after the given history.
+const fetchOn = (date, history, drops) => {
+  const { drops: got, rejected } = parse(pageOf(drops), { history, now: Date.parse(date) + DAY / 2 });
+  return { rejected, history: mergeDrops(history, got).merged };
+};
+
+test('the limit grows with the days since the line was reached, by the date of the row', () => {
+  // White Pro, the second model, reached 3458 on 2026-12-02; the clock is 70 days on
+  const at = (date, to, history = HISTORY) => fetchOn('2027-02-10', history, [on8(3284, to, 'Black Max', date)]).rejected[0]?.reason;
   const high = (n, date) => `order numbers too high: at most ${n}xx was expected on ${date}`;
-  assert.equal(at('2027-01-03', 4058), undefined); // 30 days: still 600
-  assert.equal(at('2027-01-03', 4059), high(4058, '2027-01-03'));
-  assert.equal(at('2027-02-12', 4858), undefined); // 70 days: 1400
-  assert.equal(at('2027-02-12', 4859), high(4858, '2027-02-12'));
+  assert.equal(at('2027-01-01', 4058), undefined); // 30 days: still 600
+  assert.equal(at('2027-01-01', 4059), high(4058, '2027-01-01'));
+  assert.equal(at('2027-02-10', 4858), undefined); // 70 days: 1400
+  assert.equal(at('2027-02-10', 4859), high(4858, '2027-02-10'));
   assert.equal(at('2026-12-08', 4059), high(4058, '2026-12-08')); // an old row gains nothing from a late fetch
   // a wrong later date gains no more than the real gap: past today it is refused for the date
-  assert.match(at('2027-02-13', 4059), /date in the future/);
+  assert.match(at('2027-02-11', 4059), /date in the future/);
+  // rows that leave the line where it was do not start the days again
+  const lite = on8(3397, 3440, 'Black Lite', '2027-02-08');
+  assert.equal(at('2027-02-10', 4858, [...HISTORY, lite]), undefined);
+  // nor does a row that is published again
+  assert.equal(at('2027-02-10', 4858, [...HISTORY, on8(3400, 3458, 'White Pro', '2027-02-08')]), undefined);
+  // nor does a model that only draws level with one that has long been there
+  const level = [on8(3458, 3469, 'White Pro', '2027-02-08')];
+  assert.equal(at('2027-02-10', 4800, [...HISTORY, ...level]), undefined);
+  // once two models have moved on, they do
+  const moved = [on8(3458, 3600, 'White Pro', '2027-02-08'), on8(3469, 3620, 'Clear Purple Pro', '2027-02-09')];
+  assert.equal(at('2027-02-10', 4300, [...HISTORY, ...moved]), high(4200, '2027-02-10'));
+});
+
+test('no true row is refused when AYN starts again, one model a day, after a long silence', () => {
+  const tops = new Map(HISTORY.map((d) => [d.sku, d.to]));
+  const skus = [...tops.keys()];
+  for (const silence of [30, 60, 90, 180]) {
+    for (let first = 0; first < skus.length; first++) {
+      let history = HISTORY;
+      const page = [];
+      const at = new Map(tops);
+      for (let i = 0; i < 2 * skus.length; i++) {
+        const date = plus('2026-12-04', silence + i);
+        const sku = skus[(first + 5 * i) % skus.length];
+        // The line climbs 20 a day all through the silence, and a model is up
+        // to 290 behind it: as far as any has been.
+        const to = Math.max(at.get(sku) + 1, 3458 + 20 * (silence + i) - ((i * 97) % 291));
+        page.push({ date, sku, from: at.get(sku), to });
+        at.set(sku, to);
+        const r = fetchOn(date, history, page);
+        assert.deepEqual(r.rejected, [], `${silence} days, ${date}`);
+        history = r.history;
+      }
+    }
+  }
+});
+
+test('a stored row is never judged again', () => {
+  // After a long silence one fetch brings them all; from then on the line is
+  // where the second one stands, and the third would be too far above it.
+  const date = '2027-03-04';
+  const page = [on8(3458, 4100, 'White Pro', date), on8(3469, 4150, 'Clear Purple Pro', date), on8(3284, 4900, 'Black Max', date)];
+  const first = fetchOn(date, HISTORY, page);
+  assert.deepEqual(first.rejected, []);
+  assert.deepEqual(fetchOn(date, first.history, page), first);
+  assert.equal(fetchOn(date, first.history, [on8(3284, 4901, 'Black Max', date)]).rejected.length, 1);
 });
 
 test('with too little history to judge, only backwards rows are refused', () => {

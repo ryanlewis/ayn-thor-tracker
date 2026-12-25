@@ -4,7 +4,7 @@
 //   "AYN Thor White Max（512）: 2580xx--2627xx"
 // Full-width punctuation, &nbsp; and duplicate lines appear inconsistently in
 // the wild, so everything is normalised to plain ASCII text before matching.
-import { COLORS, DAY, frontiers } from '../public/lib.js';
+import { COLORS, DAY } from '../public/lib.js';
 
 const NAMED = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"' };
 
@@ -117,22 +117,30 @@ export function normaliseSku(raw) {
 // never risen by more than 235 in a day, or 409 in 30 days. A mistyped thousands
 // digit adds 1000 to a number that has been up to 290 behind the line.
 const HEADROOM = 600;
-// After a longer gap in the history, as when the fetch was broken, this many for
-// each day of it. Over a month or more the line has risen by up to 13 a day.
+// Once the line is over 30 days old, this many for each day of its age. Over a
+// month or more it has risen by up to 13 a day.
 const HEADROOM_PER_DAY = 20;
 
 // Why a row's order numbers cannot be right, if so. A `to` that is too high
 // would stay as the model's frontier for good. The line is where the second
 // model stood on the row's date: one wrong row cannot move that, and a refused
-// row does not become plausible while it stays on the page. Only stored rows
-// count, so rows of one fetch cannot vouch for each other.
-function implausible({ date, from, to }, history) {
+// row does not become plausible while it stays on the page. Its age counts from
+// the day that model got there, not from the newest row: when AYN starts again
+// after a long silence, the first row must not lock out the other models. Only
+// stored rows count, so rows of one fetch cannot vouch for each other.
+function implausible({ date, sku, from, to }, history) {
+  // A stored row is on the site: refusing it now would only raise a false alert.
+  if (history.some((d) => d.date === date && d.sku === sku && d.from === from && d.to === to)) return undefined;
   if (to < from) return 'order numbers run backwards';
-  const tops = [...frontiers(history.filter((d) => d.date <= date)).values()].sort((a, b) => b - a);
-  if (tops.length < 2) return undefined; // too little to judge by
-  const newest = history.map((d) => d.date).sort().at(-1);
-  const days = (Date.parse(date) - Date.parse(newest)) / DAY;
-  const highest = tops[1] + Math.max(HEADROOM, HEADROOM_PER_DAY * days);
+  const tops = new Map(); // the row that took each model furthest
+  for (const d of history) {
+    if (d.date <= date && !(tops.get(d.sku)?.to >= d.to)) tops.set(d.sku, d);
+  }
+  // Of two models level with each other, the one that got there first is the line.
+  const line = [...tops.values()].sort((a, b) => b.to - a.to || b.date.localeCompare(a.date))[1];
+  if (!line) return undefined; // too little to judge by
+  const age = (Date.parse(date) - Date.parse(line.date)) / DAY;
+  const highest = line.to + Math.max(HEADROOM, HEADROOM_PER_DAY * age);
   if (to > highest) return `order numbers too high: at most ${highest}xx was expected on ${date}`;
   const lowest = Math.min(...history.map((d) => d.from)) - HEADROOM;
   if (from < lowest) return `order numbers too low: at least ${lowest}xx was expected`;
