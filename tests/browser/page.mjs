@@ -390,11 +390,12 @@ browse('a pair cut off from the rest does not trap anyone', async ({ page, open 
 
 const theme = (page) => page.evaluate(() => ({
   button: document.querySelector('#theme-toggle').textContent,
+  name: document.querySelector('#theme-toggle').ariaLabel,
   background: getComputedStyle(document.body).backgroundColor,
   stored: localStorage.getItem('theme'),
 }));
-const LIGHT = { button: 'dark', background: 'rgb(255, 255, 255)' };
-const DARK = { button: 'light', background: 'rgb(10, 10, 10)' };
+const LIGHT = { button: 'dark', name: 'switch to dark theme', background: 'rgb(255, 255, 255)' };
+const DARK = { button: 'light', name: 'switch to light theme', background: 'rgb(10, 10, 10)' };
 
 browse('theme: follows the browser until the button is used, then is remembered', async ({ page, open }) => {
   await open();
