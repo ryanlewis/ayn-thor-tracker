@@ -2,8 +2,8 @@
 // Fetch AYN's shipment dashboard, parse the drops, merge into public/data.json.
 // Exit codes: 0 ok, 1 fetch/network error, 2 parsed zero drops (page shape
 // changed?). data.json is left untouched on any non-zero exit so the site
-// keeps serving the last good history. Thor rows we cannot read or date are
-// left out, each with a GitHub Actions warning.
+// keeps serving the last good history. Dates we refuse, and Thor rows we
+// cannot read or date, are left out, each with a GitHub Actions warning.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { htmlToLines, parseDrops, mergeDrops, serialiseData } from './parse.mjs';
 
@@ -44,8 +44,8 @@ export async function update({
   const stored = JSON.parse(readFileSync(dataPath, 'utf8'));
   const since = stored.drops.map((d) => d.date).sort()[0];
   const { drops, rejected } = parseDrops(htmlToLines(html), { now, since });
-  for (const { row, reason } of rejected) {
-    console.log(warningLine(`Thor row not published, ${reason}: ${row}`));
+  for (const { line, reason } of rejected) {
+    console.log(warningLine(`Not published, ${reason}: ${line}`));
   }
   if (drops.length === 0) {
     console.error('parsed zero drops — page format may have changed; keeping last good data.json');

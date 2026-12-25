@@ -28,10 +28,10 @@ function decodeEntities(s) {
 // Tags that start a new line on the page. A raw newline does not: in HTML it
 // is only a space.
 const BLOCK_TAG_RE =
-  /<\/?(?:br|p|div|h[1-6]|ul|ol|li|table|tr|section|article|header|footer|main|nav|form|hr|blockquote)\b[^>]*>/gi;
+  /<\/?(?:br|p|div|h[1-6]|ul|ol|li|dl|dt|dd|table|tr|section|article|header|footer|main|nav|form|hr|blockquote)\b[^>]*>/gi;
 
-// Where one row ends and the next row or date follows on the same line.
-const ROW_END_RE = /(?<=\d\s?xx) (?=AYN |\d{4}[/.\-年])/i;
+// Where one row ends and the next one follows on the same line.
+const ROW_END_RE = /(?<=\d\s?xx) (?=AYN )/i;
 
 export function htmlToLines(html) {
   return html
@@ -42,6 +42,7 @@ export function htmlToLines(html) {
     .split('\n')
     .flatMap((l) =>
       decodeEntities(l)
+        .replace(/\p{Cf}/gu, '') // zero-width characters
         .replace(/[（）：－　]/g, (ch) => FULLWIDTH.get(ch))
         .replace(/\s+/g, ' ')
         .trim()
@@ -50,22 +51,32 @@ export function htmlToLines(html) {
     .filter(Boolean);
 }
 
-// Year first, then "/", ".", "-" or 年月日 between the numbers, then any text.
-const HEADING_RE = /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)\s*日?\s*(.*)$/;
-const MONTH_RE =
-  /(?<![a-z])(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])/gi;
-const PRODUCT_RE = /\bAYN (?:Thor|Odin).*/i;
+// A good heading: year first, then "/", ".", "-" or 年月日 between the numbers.
+const HEADING_RE =
+  /^(\d{4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})(?!\d)[日号]?[^\p{L}\d]*(.*)$/u;
+// Words that may stand next to the date in a heading.
+const HEADING_WORDS_RE =
+  /\b(?:AYN|Thor|latest|updated?|ship(?:ped|ping|ments?)|dates?|on|for|(?:mon|tue|tues|wed|wednes|thu|thurs|fri|sat|satur|sun)(?:day)?)\b|(?<=\d|^)(?:st|nd|rd|th)\b/gi;
+const PRODUCT_ROW_RE = /^AYN [^:]+: *\d/i;
 
-// Words left once a date is taken out: few in a heading, many in a sentence.
-const otherWords = (s) =>
-  s.replace(MONTH_RE, '').replace(/\d(?:st|nd|rd|th)\b|[年月日]/gi, '').match(/\p{L}+/gu)?.length ?? 0;
+// A full numeric date in any order, however it is punctuated: "2026 12 8".
+const FULL_DATE_RE =
+  /(?<!\d)(?:\d{4}(?:[^\p{L}\d]{1,5}|年)\d{1,2}(?:[^\p{L}\d]{1,5}|月)\d{1,2}|\d{2,3}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|20\d{6})(?!\d)/u;
+const MONTH =
+  '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+// A month next to a day number: "Dec 8", "8th of December", "12月8日".
+const MONTH_DAY_RE = new RegExp(
+  `(?<!\\p{L})${MONTH}[^\\p{L}\\d]{0,3}(?:the )?\\d{1,2}(?!\\d)` +
+    `|(?<!\\d)\\d{1,2}(?:st|nd|rd|th)?[^\\p{L}\\d]{0,3}(?:of )?${MONTH}(?!\\p{L})` +
+    '|\\d\\s*月\\s*\\d',
+  'iu',
+);
+const NUMBER_PAIR_RE = /(?<!\d)\d{1,4}\s*[/.-]\s*\d{1,2}(?!\d)/;
 
-// Any other short text that may be meant as a date: a 20xx year, "12/8", "Dec 8".
-function looksLikeDate(line) {
-  const s = line.replace(PRODUCT_RE, '');
-  const date = /(?<!\d)20\d\d|(?<!\d)\d{1,2}\s*[/.\-月]\s*\d{1,2}(?!\d)/.test(s);
-  return (date || (/\d/.test(s) && s.search(MONTH_RE) >= 0)) && otherWords(s) <= 2;
-}
+const hasDate = (s) => FULL_DATE_RE.test(s) || MONTH_DAY_RE.test(s);
+const withoutHeadingWords = (s) => s.replace(HEADING_WORDS_RE, '');
+// "12/8" is a date only with nothing else on the line: "Batch 1-2" is a note.
+const isBarePair = (s) => NUMBER_PAIR_RE.test(s) && !/\p{L}/u.test(withoutHeadingWords(s));
 
 const ENTRY_RE = /^AYN Thor ([^:]+?)\s*:\s*(\d{4})xx\s*-{1,2}\s*(\d{4})xx$/i;
 // A line about the Thor with an order number in it, readable or not.
@@ -74,17 +85,16 @@ const THOR_ROW_RE = /^(?=.*\b(?:AYN)?Thor\b).*(?:\d{4}|\d\s*x)/i;
 const CHINA_OFFSET_MS = 8 * 3600 * 1000;
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
 
-// Read a line as a date heading. Returns null when it is not one, { date, rest }
-// when it is good, and { problem } when its rows cannot be dated.
+// Read a line as a date heading: { date, rest } when it is good, null when it
+// has no date in it. Any other line with a date is a { problem } and ends the
+// day: a row left out can still be added later, a wrongly dated one stays.
 function readHeading(line, { now, since }) {
-  const text = line.normalize('NFKC').replace(/[*]/g, '').trim();
-  const m = HEADING_RE.exec(text);
-  if (!m) return looksLikeDate(text) ? { problem: 'unreadable date' } : null;
-  const [, y, mo, d, rest] = m;
-  // Between the date and any row, one word is fine ("update"). More may be a
-  // second date ("2026/12/8-12/10") or a sentence about some other day.
-  const extra = rest.replace(PRODUCT_RE, '');
-  if (/\d/.test(extra) || otherWords(extra) > 1) return { problem: 'unreadable date' };
+  // Any named entity still here ("&ndash;") counts as punctuation.
+  const text = line.normalize('NFKC').replace(/&[a-z]+;|[*]/gi, ' ').trim();
+  const [, y, mo, d, rest] = HEADING_RE.exec(text) ?? [];
+  if (!y) return hasDate(text) || isBarePair(text) ? { problem: 'unreadable date' } : null;
+  const isRow = PRODUCT_ROW_RE.test(rest) && !hasDate(rest);
+  if (!isRow && /[\p{L}\d]/u.test(withoutHeadingWords(rest))) return { problem: 'unreadable date' };
   const date = `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
   if (isoDay(Date.UTC(y, mo - 1, d)) !== date) return { problem: 'impossible date' };
   if (date > isoDay(now + CHINA_OFFSET_MS)) return { problem: 'date in the future' };
@@ -100,25 +110,29 @@ export function normaliseSku(raw) {
 
 // `now` (ms) and `since` (YYYY-MM-DD, the first stored date) bound the dates we
 // believe: merged drops are never removed, so a mistyped year would stay for
-// good. Thor rows we cannot read or date come back in `rejected`.
+// good. Dates we refuse, and Thor rows we cannot read or date, come back in
+// `rejected`.
 export function parseDrops(lines, { now, since }) {
   const drops = [];
   const rejected = [];
   let date;
-  let problem = 'no date above it';
+  let undated = 'no date above it'; // why there is no date
   for (const line of lines) {
-    let row = line;
     const heading = readHeading(line, { now, since });
     if (heading) {
       date = heading.date;
-      problem = heading.problem && `${heading.problem} "${line}"`;
-      row = heading.rest ?? line;
+      if (heading.problem) {
+        undated = `under ${heading.problem} "${line}"`;
+        rejected.push({ line, reason: heading.problem });
+        continue;
+      }
     }
+    const row = heading?.rest ?? line;
     const e = ENTRY_RE.exec(row);
     if (e && date) {
       drops.push({ date, sku: normaliseSku(e[1]), from: Number(e[2]), to: Number(e[3]) });
     } else if (THOR_ROW_RE.test(row)) {
-      rejected.push({ row, reason: problem ?? 'unreadable row' });
+      rejected.push({ line: row, reason: date ? 'unreadable row' : undated });
     }
   }
   return { drops, rejected };

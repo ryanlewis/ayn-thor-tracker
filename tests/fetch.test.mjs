@@ -43,7 +43,8 @@ test('good rows are merged and written, bad ones only warned about', async (t) =
   const r = await run(t, BAD + GOOD);
   assert.equal(r.code, 0);
   assert.deepEqual(r.out, [
-    '::warning::Thor row not published, date before our history starts (2026-06-15) "2026/1/5": AYN Thor Black Max: 3300xx--3310xx',
+    '::warning::Not published, date before our history starts (2026-06-15): 2026/1/5',
+    '::warning::Not published, under date before our history starts (2026-06-15) "2026/1/5": AYN Thor Black Max: 3300xx--3310xx',
     'parsed 1 drops across 1 SKUs; 1 new',
   ]);
   assert.equal(
@@ -56,7 +57,7 @@ test('good rows are merged and written, bad ones only warned about', async (t) =
 });
 
 test('no good rows: exit 2, warnings printed, data.json untouched', async (t) => {
-  for (const [page, warnings] of [['<p>Sold out</p>', 0], ['', 0], [BAD, 1]]) {
+  for (const [page, warnings] of [['<p>Sold out</p>', 0], ['', 0], [BAD, 2]]) {
     const r = await run(t, page);
     assert.equal(r.code, 2);
     assert.equal(r.out.length, warnings);
@@ -100,6 +101,13 @@ test('a server that stops answering, before or during the body, times out', { ti
   }
 });
 
+test('by default the request gives up within a minute', async (t) => {
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  await run(t, GOOD);
+  const [ms] = timeout.mock.calls[0].arguments;
+  assert.ok(ms >= 10_000 && ms <= 60_000, `${ms} ms`);
+});
+
 test('a broken data.json is an error and is left as it is', async (t) => {
   const r = await run(t, GOOD, { data: '{"drops": [' });
   assert.ok(r.thrown instanceof SyntaxError);
@@ -113,7 +121,7 @@ test('text from the page cannot start a workflow command', async (t) => {
   const r = await run(t, `${GOOD}<p>AYN Thor 1234&#10;::error::x&#13;%0A::set-env::${'y'.repeat(9999)}</p>`);
   assert.equal(r.code, 0);
   assert.equal(r.out.length, 2);
-  assert.match(r.out[0], /^::warning::Thor row not published, unreadable row: AYN Thor 1234 ::error::x %250A::set-env::y+$/);
+  assert.match(r.out[0], /^::warning::Not published, unreadable row: AYN Thor 1234 ::error::x %250A::set-env::y+$/);
   assert.ok(r.out[0].length < 400);
 });
 
