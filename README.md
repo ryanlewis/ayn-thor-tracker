@@ -18,6 +18,10 @@ Not affiliated with AYN. Estimates only — extrapolated from published ranges.
 
 The page is a flat list of paragraphs: a `YYYY/M/D` date heading, then lines like `AYN Thor White Max（512）: 2580xx--2627xx`. Text is normalised first (full-width punctuation, `&nbsp;`, whitespace), then matched; unknown model names are treated as new SKUs, not errors. See `scripts/parse.mjs` and the quirks covered in `tests/parse.test.mjs`.
 
+A wrong date would stay for good, so a Thor row that cannot be read or dated with certainty is left out: an impossible date, one in the future or before the stored history, or a row below a line that may be a date but is not a clear heading. Each one is a warning on the workflow run.
+
+The first time such a row turns up, the run also fails and sends an alert, after the good rows are committed and deployed. Once the alert is accepted, the row goes into `scripts/refused-rows.json` and does not alert again; an alert that is not accepted is sent again by the next run. The jobs keep that file up to date: do not add rows by hand, or they never alert.
+
 ### Metrics
 
 - **Frontier** = running max `to` per SKU. Order numbers are one global sequence swept per-SKU, so frontier movement is the throughput — never sum range widths across SKUs.
@@ -41,7 +45,7 @@ Both workflows deploy through a `cloudflare` environment whose deployment branch
 | --- | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | environment secret | Workers deploy (edit permission) |
 | `CLOUDFLARE_ACCOUNT_ID` | environment variable | Workers deploy (not sensitive) |
-| `HUBBUB_ALERT_KEY` | environment secret | hubbub bearer key; `POST /v1/notify` on fetch/parse failure (optional) |
+| `HUBBUB_ALERT_KEY` | environment secret | hubbub bearer key; `POST /v1/notify` when an update fails or AYN publishes a row that cannot be used (optional) |
 
 `cloudflare.config.ts` binds the custom domain `thor.rlew.io` (zone must be on the same Cloudflare account); `wrangler.config.ts` points the Worker at `public/`. CI deploys with `npx cf deploy`. Without the CF token, the workflows still fetch and commit data — deploy steps are skipped.
 
