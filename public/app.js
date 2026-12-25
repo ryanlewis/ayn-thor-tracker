@@ -146,7 +146,7 @@ function renderEta(drops, sel) {
 
   if (r.kind === 'no-data') {
     $('#eta-headline').textContent = 'not enough data';
-    $('#eta-detail').textContent = `no shipping history for ${name} yet — check back after the next drop.`;
+    $('#eta-detail').textContent = `${name} has not moved past its first drop (${r.frontier}xx) yet, and one drop isn't enough to work out a pace — check back after the next one.`;
   } else if (r.kind === 'passed') {
     $('#eta-headline').textContent = 'shipped (or imminent)';
     $('#eta-detail').textContent = `the ${name} frontier (${r.frontier}xx) has passed your block ${sel.block}xx. if nothing has arrived, check your order status with ayn.`;

@@ -295,13 +295,11 @@ const OUTCOMES = {
     detail: ['the rainbow pro frontier (3000xx) has passed your block 3000xx. if nothing has arrived, check your order status with ayn.'],
     caveat: null,
   }],
-  // Pins a suspected bug: White Max has a drop, listed further down the same
-  // page. What is missing is a second drop to work out a rate from.
   'no data, for a model with a single drop': ['3100', 'white-max', {
     headline: 'not enough data',
     rel: '',
     window: '',
-    detail: ['no shipping history for white max yet — check back after the next drop.'],
+    detail: ['white max has not moved past its first drop (3050xx) yet, and one drop isn\'t enough to work out a pace — check back after the next one.'],
     caveat: null,
   }],
   '250 blocks past the leader is not a long extrapolation': ['3450', 'black-max', {
