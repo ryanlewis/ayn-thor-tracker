@@ -78,8 +78,14 @@ const dropsWithWaits = (sku, waits) => {
 test('dropWait: longer than about four in five of the waits between a model\'s drops', () => {
   assert.equal(dropWait(dropsWithWaits('A', [1, 9, 2, 8, 3, 7, 4, 6, 5, 30]), 'A'), 9);
   assert.equal(dropWait(dropsWithWaits('A', [5, 1, 3]), 'A'), 5);
-  const twiceInADay = [...dropsWithWaits('A', [5, 1, 3]), { date: '2026-01-10', sku: 'A', from: 104, to: 105 }];
-  assert.equal(dropWait(twiceInADay, 'A'), 5, 'two slices on one day are one drop');
+});
+
+test('dropWait: only a drop that moves the frontier ends a wait', () => {
+  const drops = dropsWithWaits('A', [5, 1, 3]); // the last on 01-10, up to 104
+  const slice = (date, from, to) => ({ date, sku: 'A', from, to });
+  assert.equal(dropWait([...drops, slice('2026-01-10', 104, 105)], 'A'), 5, 'two slices on one day are one drop');
+  const repeats = [slice('2026-01-12', 100, 104), slice('2026-01-14', 90, 95), slice('2026-01-22', 104, 105)];
+  assert.equal(dropWait([...drops, ...repeats], 'A'), 12, 'old orders published again do not split it');
 });
 
 test('dropWait: fewer than three waits borrow from every model, but never shorten', () => {

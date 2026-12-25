@@ -22,7 +22,7 @@ const hoursAgo = (h) => new Date(NOW - h * HOUR).toISOString();
 const drop = (date, sku, from, to) => ({ date, sku, from, to });
 // Rates come out whole: from 02-01 to the last drop is 20 days, 12 of them
 // active (02-05 to 02-13 is a pause). Rainbow Pro gains 60 blocks (5/day
-// active, 3 overall) and Black Max 120 (10 and 6). The usual wait is 10 days
+// active, 3 overall) and Black Max 120 (10 and 6). A long wait is 10 days
 // for both, which is what the window adds at each end.
 const DROPS = [
   drop('2026-01-28', 'Black Lite', 2850, 2950),
