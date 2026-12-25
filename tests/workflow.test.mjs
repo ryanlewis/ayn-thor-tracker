@@ -64,7 +64,11 @@ function setup(t) {
     writeFileSync(join(bin, tool), `#!/bin/bash
 echo "${tool} $* | key:\${HUBBUB_KEY:+seen} | $(git --git-dir=${remote} log -1 --format=%s main)" >> "${dir}/calls"
 if [ ${tool} = curl ]; then
-  for a; do case $a in @*) echo "$(<"\${a#@}")" >> "${dir}/alerts";; esac; done
+  for a; do
+    case $a in @*) echo "$(<"\${a#@}")" >> "${dir}/alerts";; esac
+    if [ "$last" = -o ]; then echo "$ANSWER" > "$a"; fi
+    last=$a
+  done
   printf %s "\${HTTP:-200}"
 fi
 [ "$FAIL" != ${tool} ]
@@ -100,10 +104,11 @@ globalThis.fetch = async () => {
   const onRemote = (path) => git(`--git-dir=${remote}`, 'show', `main:${path}`);
   const head = () => git(`--git-dir=${remote}`, 'rev-parse', 'main');
   // One run of the job in a fresh checkout. `fail` breaks one tool, `http` is
-  // hubbub's answer, `sha` the commit the run was started for.
+  // hubbub's answer, `channels` what it says of each channel, `sha` the commit
+  // the run was started for.
   function runJob(
     page,
-    { fail = '', http = '200', sha = head(), vars = VARS, secrets = SECRETS, steps = readSteps(WORKFLOW) } = {},
+    { fail = '', http = '200', channels = {}, sha = head(), vars = VARS, secrets = SECRETS, steps = readSteps(WORKFLOW) } = {},
   ) {
     const work = join(dir, `run${++runs}`);
     const temp = join(dir, `temp${runs}`);
@@ -145,7 +150,7 @@ globalThis.fetch = async () => {
         );
         const r = spawnSync(join(bin, 'bash'), ['-e', join(temp, 'step.sh')], {
           cwd: work, encoding: 'utf8',
-          env: { ...env, FAIL: fail, HTTP: http, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...stepEnv },
+          env: { ...env, FAIL: fail, HTTP: http, ANSWER: typeof channels === 'string' ? channels : JSON.stringify({ result: 'x', request_id: 'ok', channels }), RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...stepEnv },
         });
         for (const l of readFileSync(output, 'utf8').split('\n').filter(Boolean)) {
           outputs[l.slice(0, l.indexOf('='))] = l.slice(l.indexOf('=') + 1);
@@ -344,7 +349,8 @@ test('a failed fetch, or a script that dies, has an alert that fits', (t) => {
 
 test('an alert hubbub did not take is sent again next time', (t) => {
   const page = pageWith(row('2026/1/5', BAD));
-  for (const down of [{ fail: 'curl', http: '000' }, { http: '502' }, { http: '401' }, { http: '302' }, { http: '207' }]) {
+  for (const down of [{ fail: 'curl', http: '000' }, { http: '502' }, { http: '401' }, { http: '302' },
+    { http: '207', channels: { ok: 'failed: ok', queued: 'disabled' } }, { http: '207', channels: 'ok' }]) {
     const { runJob, onRemote } = setup(t);
     const r = runJob(page, down);
     assert.equal(r.failedStep, FAIL_STEP); // red for the reason it had
@@ -358,6 +364,15 @@ test('an alert hubbub did not take is sent again next time', (t) => {
     const third = runJob(page);
     assert.equal(third.ok, true);
     assert.deepEqual(third.alerts, []);
+  }
+});
+
+test('a mixed answer counts when a channel has the alert', (t) => {
+  const page = pageWith(row('2026/1/5', BAD));
+  for (const status of ['ok', 'queued']) {
+    const { runJob } = setup(t);
+    assert.equal(runJob(page, { http: '207', channels: { mail: 'disabled', phone: status } }).failedStep, FAIL_STEP);
+    assert.equal(runJob(page).ok, true);
   }
 });
 

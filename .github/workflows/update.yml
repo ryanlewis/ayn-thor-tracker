@@ -85,15 +85,23 @@ jobs:
             cat "$alert"
             exit 0
           fi
-          status=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' \
+          status=$(curl -sS -m 10 -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' \
             -H "Authorization: Bearer $HUBBUB_KEY" \
             -H "Content-Type: application/json" \
             --data-binary "@$alert" \
             https://notify.rlew.io/v1/notify) || true
-          case "$status" in # 207 can mean that hubbub delivered nothing
-            200|202) echo "names_rows=$names_rows" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::warning::hubbub did not take the alert (HTTP $status)" ;;
+          accepted=false
+          case "$status" in
+            200|202) accepted=true ;;
+            207) # mixed: it counts if one channel has the alert
+              accepted=$(node -p 'Object.values(JSON.parse(fs.readFileSync(process.argv[1])).channels).some((r) => r === "ok" || r === "queued")' \
+                "$RUNNER_TEMP/answer.json") || accepted=false ;;
           esac
+          if [ "$accepted" = true ]; then
+            echo "names_rows=$names_rows" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::hubbub did not take the alert (HTTP $status)"
+          fi
       # Only now are the rows known to have been reported. If this fails, the
       # next run alerts again: better twice than never.
       - name: List the bad rows alerted about

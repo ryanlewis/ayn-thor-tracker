@@ -4,7 +4,7 @@
 //   "AYN Thor White Max（512）: 2580xx--2627xx"
 // Full-width punctuation, &nbsp; and duplicate lines appear inconsistently in
 // the wild, so everything is normalised to plain ASCII text before matching.
-import { COLORS, frontiers } from '../public/lib.js';
+import { COLORS, DAY, frontiers } from '../public/lib.js';
 
 const NAMED = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"' };
 
@@ -95,22 +95,31 @@ function readDay(line, { now, since }) {
 
 // AYN's own names, found by their words: "Pro black" is "Black Pro".
 const MODELS = ['Lite', 'Base', 'Pro', 'Max'];
-const nameKey = (name) => name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).sort().join(' ');
+const nameKey = (name) => name.toLowerCase().match(/512|[a-z]+/g)?.sort().join(' ');
 const KNOWN_NAMES = new Map(
   COLORS.flatMap((c) => MODELS.flatMap((m) => [`${c} ${m}`, `${c} ${m} 512`])).map((n) => [nameKey(n), n]),
 );
 
 // "White Max (512)" / "white max 512GB" -> "White Max 512"; unknown names pass
-// through — new SKUs are data, not errors.
+// through — new SKUs are data, not errors. Doing it twice changes nothing more:
+// a stored name must read back as itself. Hence nested brackets stay.
 export function normaliseSku(raw) {
-  const name = raw.replace(/[ ([\]-]*512 ?(?:GB?\b)?[)\]]*/i, ' 512 ').replace(/\s+/g, ' ').trim();
+  const name = raw
+    .replace(/\s+/g, ' ')
+    .replace(/512(?: ?GB?(?![a-z]))*( ?[)\]])?(?: ?GB?(?![a-z]))*/gi, '512$1')
+    .replace(/(?:\( ?512 ?\)|\[ ?512 ?\])(?! ?[)\]])/g, ' 512 ')
+    .replace(/\s+/g, ' ')
+    .trim();
   return KNOWN_NAMES.get(nameKey(name)) ?? name;
 }
 
 // How many blocks a row may lie beyond what the history shows. The line has
-// never risen by more than 235 in a day, or 300 in a week. A mistyped thousands
+// never risen by more than 235 in a day, or 409 in 30 days. A mistyped thousands
 // digit adds 1000 to a number that has been up to 290 behind the line.
 const HEADROOM = 600;
+// After a longer gap in the history, as when the fetch was broken, this many for
+// each day of it. Over a month or more the line has risen by up to 13 a day.
+const HEADROOM_PER_DAY = 20;
 
 // Why a row's order numbers cannot be right, if so. A `to` that is too high
 // would stay as the model's frontier for good. The line is where the second
@@ -121,7 +130,9 @@ function implausible({ date, from, to }, history) {
   if (to < from) return 'order numbers run backwards';
   const tops = [...frontiers(history.filter((d) => d.date <= date)).values()].sort((a, b) => b - a);
   if (tops.length < 2) return undefined; // too little to judge by
-  const highest = tops[1] + HEADROOM;
+  const newest = history.map((d) => d.date).sort().at(-1);
+  const days = (Date.parse(date) - Date.parse(newest)) / DAY;
+  const highest = tops[1] + Math.max(HEADROOM, HEADROOM_PER_DAY * days);
   if (to > highest) return `order numbers too high: at most ${highest}xx was expected on ${date}`;
   const lowest = Math.min(...history.map((d) => d.from)) - HEADROOM;
   if (from < lowest) return `order numbers too low: at least ${lowest}xx was expected`;
