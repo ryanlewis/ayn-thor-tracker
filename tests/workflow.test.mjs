@@ -86,8 +86,9 @@ globalThis.fetch = async () => {
   cpSync(join(REPO, 'scripts'), join(seed, 'scripts'), { recursive: true });
   mkdirSync(join(seed, 'public'));
   // Frozen data: a new drop from AYN must not be able to fail these tests.
-  copyFileSync(join(REPO, 'tests/fixtures/data-2026-08-15.json'), join(seed, 'public/data.json'));
+  copyFileSync(join(REPO, 'tests/fixtures/data-2026-12-25.json'), join(seed, 'public/data.json'));
   writeFileSync(join(seed, 'scripts/refused-rows.json'), '{}\n');
+  copyFileSync(join(REPO, 'public/lib.js'), join(seed, 'public/lib.js')); // used by parse.mjs
   copyFileSync(join(REPO, 'package.json'), join(seed, 'package.json'));
   git('init', '-q', '--bare', '-b', 'main', remote);
   git('init', '-q', '-b', 'main', seed);
@@ -205,6 +206,20 @@ This run: ${RUN_URL}`,
   assert.equal(second.ok, true);
   assert.deepEqual(second.alerts, []);
   assert.equal(second.calls.length, 2); // still installs and deploys
+});
+
+test('a row with an implausible order number is left out and named', (t) => {
+  const { runJob, onRemote } = setup(t);
+  const page = pageWith(GOOD, '<p>AYN Thor black MAX: 3284xx--8396xx</p>');
+  const r = runJob(page);
+  assert.equal(r.failedStep, FAIL_STEP);
+  assert.match(
+    r.alerts[0].message,
+    /\nAYN Thor black MAX: 3284xx--8396xx\nWhy: order numbers too high: at most 4058xx was expected on 2026-12-05\n/,
+  );
+  assert.match(onRemote('public/data.json'), /"from":3397,"to":3499/);
+  assert.doesNotMatch(onRemote('public/data.json'), /8396/);
+  assert.equal(runJob(page).ok, true);
 });
 
 test('no step may fail quietly', () => {
