@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { humanizeDays, lastMove, dropLog, packPace } from '../public/lib.js';
+import { humanizeDays, lastMove, dropLog, packPace, quietSince } from '../public/lib.js';
 
 const seed = JSON.parse(
   readFileSync(new URL('./fixtures/data-2026-08-15.json', import.meta.url), 'utf8'),
@@ -45,6 +45,13 @@ test('dropLog: newest dates first, biggest slice first within a day', () => {
   const jan3 = dropLog(fixture, 4).find((d) => d.date === '2026-01-03');
   assert.deepEqual(jan3.items.map((i) => i.sku), ['A', 'B']); // +20 before +5
   assert.deepEqual(jan3.items[0], { sku: 'A', from: 110, to: 130, gain: 20 });
+});
+
+test('quietSince: the last drop for any model, if none came in the next four days', () => {
+  const at = (updated) => quietSince(fixture, updated);
+  assert.equal(at('2026-01-11T00:00Z'), null, 'the last drop may be dated tomorrow');
+  assert.equal(at('2026-01-16T23:59Z'), null);
+  assert.equal(at('2026-01-17T00:00Z'), '2026-01-12');
 });
 
 test('packPace: pause-aware, falls back to lifetime on short history', () => {

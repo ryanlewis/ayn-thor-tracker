@@ -20,7 +20,10 @@
   }
   document.addEventListener('DOMContentLoaded', function () {
     var btn = document.getElementById('theme-toggle');
-    function render() { btn.textContent = isDark() ? 'light' : 'dark'; }
+    function render() {
+      btn.textContent = isDark() ? 'light' : 'dark';
+      btn.setAttribute('aria-label', 'switch to ' + btn.textContent + ' theme');
+    }
     btn.addEventListener('click', function () {
       var next = isDark() ? 'light' : 'dark';
       document.documentElement.dataset.theme = next;
@@ -40,7 +43,7 @@
 <body>
 <div class="container">
 
-<button id="theme-toggle" class="theme-toggle" type="button" aria-label="toggle dark mode"></button>
+<button id="theme-toggle" class="theme-toggle" type="button"></button>
 
 <header>
   <h1>ayn thor tracker</h1>

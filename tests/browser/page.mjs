@@ -153,6 +153,7 @@ async function eta(page) {
   };
 }
 
+const QUIET = 'last drop for any model: 2026-02-21 — this estimate moves back a day for each quiet day';
 const RAINBOW_PRO_3030 = {
   headline: '~2026-03-09',
   rel: '8 days away',
@@ -161,6 +162,7 @@ const RAINBOW_PRO_3030 = {
     'rainbow pro frontier: 3000xx · you: 3030xx · 30 blocks to go',
     'rate: ~5.0 blocks/day active · ~3.0 overall',
     'last rainbow pro drop: 2026-02-19 (+30) · 10 days ago',
+    QUIET,
   ],
   caveat: 'the pack leader (3200xx) is already past your number — waiting on the rainbow pro sweep',
 };
@@ -281,14 +283,14 @@ const OUTCOMES = {
     headline: '~2026-03-05',
     rel: '4 days away',
     window: 'window: 2026-03-04 → 2026-03-06',
-    detail: ['black max frontier: 3200xx · you: 3230xx · 30 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3230xx · 30 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: null,
   }],
   'estimate, due within the day': ['3201', 'black-max', {
     headline: '~2026-03-01',
     rel: 'any day now',
     window: 'window: 2026-03-01 → 2026-03-01',
-    detail: ['black max frontier: 3200xx · you: 3201xx · 1 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3201xx · 1 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: null,
   }],
   'already passed, from the frontier block itself': ['3000', 'rainbow-pro', {
@@ -298,27 +300,25 @@ const OUTCOMES = {
     detail: ['the rainbow pro frontier (3000xx) has passed your block 3000xx. if nothing has arrived, check your order status with ayn.'],
     caveat: null,
   }],
-  // Pins a suspected bug: White Max has a drop, listed further down the same
-  // page. What is missing is a second drop to work out a rate from.
   'no data, for a model with a single drop': ['3100', 'white-max', {
     headline: 'not enough data',
     rel: '',
     window: '',
-    detail: ['no shipping history for white max yet — check back after the next drop.'],
+    detail: ['white max has not moved past its first drop (3050xx) yet, and one drop isn\'t enough to work out a pace — check back after the next one.'],
     caveat: null,
   }],
   '250 blocks past the leader is not a long extrapolation': ['3450', 'black-max', {
     headline: '~2026-04-03',
     rel: 'about 5 weeks away',
     window: 'window: 2026-03-26 → 2026-04-12',
-    detail: ['black max frontier: 3200xx · you: 3450xx · 250 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3450xx · 250 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: null,
   }],
   '251 blocks past the leader is': ['3451', 'black-max', {
     headline: '~2026-04-03',
     rel: 'about 5 weeks away',
     window: 'window: 2026-03-26 → 2026-04-12',
-    detail: ['black max frontier: 3200xx · you: 3451xx · 251 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST],
+    detail: ['black max frontier: 3200xx · you: 3451xx · 251 blocks to go', BLACK_MAX_RATE, BLACK_MAX_LAST, QUIET],
     caveat: 'long extrapolation — the further out, the rougher the guess',
   }],
 };
@@ -355,8 +355,17 @@ browse('latest drops: four newest dates, biggest first, your model starred', asy
     ['2026-02-15', 'black max', '3110xx → 3140xx', '+30', false],
     ['', 'white max', '3040xx → 3050xx', '+10', false],
   ]);
-  assert.equal(await text(page, '#pace-line'), 'sweep pace, all models: ~18 blocks/day lately · ~22 long-run');
 });
+
+browse('sweep pace: the pace before a pause is not called current', async ({ page, open }) => {
+  await open();
+  assert.equal(await text(page, '#pace-line'), 'sweep pace, all models: ~18 blocks/day up to 2026-02-21, nothing since · ~22 long-run');
+});
+
+browse('sweep pace: a pause is not blamed on ayn when it is our updater that stopped', async ({ page, open }) => {
+  await open();
+  assert.equal(await text(page, '#pace-line'), 'sweep pace, all models: ~18 blocks/day lately · ~22 long-run');
+}, { updated: '2026-02-25T23:59:00.000Z' });
 
 browse('a model with no known colour needs none, and drops the one picked', async ({ page, open }) => {
   await open();
@@ -393,11 +402,12 @@ browse('a pair cut off from the rest does not trap anyone', async ({ page, open 
 
 const theme = (page) => page.evaluate(() => ({
   button: document.querySelector('#theme-toggle').textContent,
+  name: document.querySelector('#theme-toggle').ariaLabel,
   background: getComputedStyle(document.body).backgroundColor,
   stored: localStorage.getItem('theme'),
 }));
-const LIGHT = { button: 'dark', background: 'rgb(255, 255, 255)' };
-const DARK = { button: 'light', background: 'rgb(10, 10, 10)' };
+const LIGHT = { button: 'dark', name: 'switch to dark theme', background: 'rgb(255, 255, 255)' };
+const DARK = { button: 'light', name: 'switch to light theme', background: 'rgb(10, 10, 10)' };
 
 browse('theme: follows the browser until the button is used, then is remembered', async ({ page, open }) => {
   await open();
@@ -414,6 +424,22 @@ browse('theme: follows the browser until the button is used, then is remembered'
   await page.click('#theme-toggle');
   assert.deepEqual(await theme(page), { ...DARK, stored: 'dark' });
 });
+
+browse('a quiet line: the estimate does move back a day each day', async ({ page, open }) => {
+  for (const [day, headline] of [['2026-03-01', '~2026-03-05'], ['2026-03-02', '~2026-03-06']]) {
+    await page.clock.setFixedTime(new Date(`${day}T12:00Z`));
+    await open('?block=3230&sku=black-max');
+    const said = await eta(page);
+    assert.deepEqual([said.headline, said.detail[3]], [headline, QUIET]);
+  }
+});
+
+const STUCK = '2026-02-25T23:59:00.000Z'; // too soon after the last drop to call the line quiet
+browse('a quiet line: not blamed on ayn when it is our updater that stopped', async ({ page, open }) => {
+  await open('?block=3230&sku=black-max');
+  assert.equal(await visible(page, '#stale'), true);
+  assert.deepEqual((await eta(page)).detail.slice(2), [BLACK_MAX_LAST]);
+}, { updated: STUCK });
 
 browse('the age of the last drop counts whole days, in UTC', async ({ page, open }) => {
   const ages = {
@@ -625,7 +651,7 @@ for (const sku of HOSTILE_NAMES) {
 
     assert.ok(unspaced((await chartText(page)).join('')).includes(unspaced(`${name} *`))); // over several lines
     assert.ok((await page.locator('#log-wrap td').allTextContents()).includes(`${name} *`));
-    assert.equal(await page.getAttribute('#spark-wrap svg', 'aria-label'), `${sku} frontier over time`);
+    assert.ok((await page.getAttribute('#spark-wrap svg', 'aria-label')).startsWith(`${name} went from `));
     assert.equal(await text(page, '#spark-title'), `${name} over time`);
     const estimate = await eta(page);
     assert.equal(estimate.detail[0], `${name} frontier: 3015xx · you: 3115xx · 100 blocks to go`);
@@ -796,6 +822,22 @@ browse('announcements: no data', async ({ page, open }) => {
   await open();
   assert.deepEqual(await said(page), ["couldn't load the shipping data — please try again later."]);
 }, { answer: (route) => route.fulfill({ body: '' }) });
+
+browse('charts: a screen reader hears what they show', async ({ page, open }) => {
+  const pack = 'how far each model has shipped, furthest first: black max 3200xx, white max 3050xx, '
+    + 'clear purple max 512 3030xx, jade pro 3015xx, rainbow pro 3000xx, black lite 2960xx.';
+  const hears = (name) => page.getByRole('img', { name, exact: true }).waitFor();
+  await open();
+  await hears(pack);
+  await open('?block=3030&sku=rainbow-pro');
+  await hears(`${pack} your order is 3030xx.`);
+  await hears('rainbow pro went from 2940xx on 2026-02-01 to 3000xx on 2026-02-19. latest drop for any model: 2026-02-21.');
+});
+
+browse('charts: old orders published again do not change when a model got there', async ({ page, open }) => {
+  await open('?block=3030&sku=rainbow-pro');
+  assert.match(await page.getAttribute('#spark-wrap svg', 'aria-label'), /to 3000xx on 2026-02-19\. latest drop for any model: 2026-02-23\.$/);
+}, { drops: [...DROPS, drop('2026-02-23', 'Rainbow Pro', 2930, 2950)] });
 
 browse('latest drops: a table with column headers', async ({ page, open }) => {
   await open();
