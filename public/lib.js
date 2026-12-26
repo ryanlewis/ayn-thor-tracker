@@ -44,6 +44,24 @@ export function activeDays(dates, from, to) {
   return sum;
 }
 
+// Models ship in lumps, so an order may just miss one drop and wait for the next.
+// This is a long wait of that kind, in days: longer than about four in five of
+// those the model has had. Under three waits say little, so then it is at least
+// what the same sum over every model gives. Only drops that move the frontier
+// count, as AYN republishes old orders.
+export function dropWait(drops, sku) {
+  const waits = (s) => {
+    const moves = seriesFor(drops, s).filter((p, i, all) => i === 0 || p.frontier > all[i - 1].frontier);
+    return moves.slice(1).map((p, i) => daysBetween(moves[i].date, p.date));
+  };
+  const long = (days) => days.sort((a, b) => a - b)[Math.floor(days.length * 0.8)];
+  const own = waits(sku);
+  if (own.length >= 3) return long(own);
+  return Math.max(...own, long([...frontiers(drops).keys()].flatMap(waits)));
+}
+
+// `mid` is the headline date. `opt` and `cons` are the window: the date at the
+// pace without pauses and at the pace with them, each a drop's wait further out.
 export function computeEta(drops, sku, block, now = Date.now()) {
   const series = seriesFor(drops, sku);
   if (!series.length) return { kind: 'no-data' };
@@ -59,9 +77,13 @@ export function computeEta(drops, sku, block, now = Date.now()) {
   const rOverall = gain / Math.max(1, daysBetween(series[0].date, lastAll));
   const rActive = gain / Math.max(1, activeDays(dates, series[0].date, lastAll));
 
-  const opt = new Date(now + (remaining / rActive) * DAY);
-  const cons = new Date(now + (remaining / rOverall) * DAY);
-  const mid = new Date((opt.getTime() + cons.getTime()) / 2);
+  const early = remaining / rActive;
+  const late = remaining / rOverall;
+  const wait = dropWait(drops, sku);
+  const inDays = (days) => new Date(now + days * DAY);
+  const opt = inDays(Math.max(0, early - wait));
+  const cons = inDays(late + wait);
+  const mid = inDays((early + late) / 2);
   return { kind: 'eta', frontier, remaining, packMax, rActive, rOverall, opt, cons, mid };
 }
 
