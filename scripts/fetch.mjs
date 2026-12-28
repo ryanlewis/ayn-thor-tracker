@@ -11,7 +11,7 @@ import { htmlToLines, parseDrops, mergeDrops, serialiseData } from './parse.mjs'
 const PAGE_URL = 'https://www.ayntec.com/pages/shipment-dashboard';
 const DATA_PATH = new URL('../public/data.json', import.meta.url);
 const REFUSED_PATH = new URL('./refused-rows.json', import.meta.url);
-const UA = 'ayn-thor-tracker (+https://github.com/ryanlewis/ayn-thor-tracker; once-daily shipment check)';
+const UA = 'ayn-thor-tracker (+https://github.com/ryanlewis/ayn-thor-tracker; twice-daily shipment check)';
 const TIMEOUT_MS = 30_000; // whole request, body included
 const WARNING_MAX = 300;
 const ROW_KEY_MAX = 300;
