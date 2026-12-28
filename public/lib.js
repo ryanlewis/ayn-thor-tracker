@@ -44,6 +44,15 @@ export function activeDays(dates, from, to) {
   return sum;
 }
 
+// The date of the last drop for any model, if the whole line was then quiet for
+// longer than GAP_DAYS, and otherwise null. Counted up to when the data was
+// fetched: if our updater is stuck, that says nothing about AYN.
+export function quietSince(drops, updated) {
+  const dates = allDates(drops);
+  const last = dates[dates.length - 1];
+  return Math.floor(daysBetween(last, updated)) > GAP_DAYS ? last : null;
+}
+
 // Models ship in lumps, so an order may just miss one drop and wait for the next.
 // This is a long wait of that kind, in days: longer than about four in five of
 // those the model has had. Under three waits say little, so then it is at least

@@ -5,7 +5,7 @@
 
 import {
   frontiers, seriesFor, allDates, computeEta, chartScale, COLORS, splitSku,
-  humanizeDays, lastMove, dropLog, packPace, DAY,
+  humanizeDays, lastMove, dropLog, packPace, quietSince, DAY,
 } from './lib.js';
 
 const STALE_HOURS = 60; // tolerates one missed twice-daily cron run
@@ -85,7 +85,9 @@ function renderChart(drops, sel) {
       <text x="${anchor === 'end' ? mx - 6 : mx}" y="11" text-anchor="${anchor}" font-size="11" fill="var(--fg)">you: ${sel.block}xx</text>`;
   }
 
-  $('#chart-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Shipping frontier per model">
+  const said = `how far each model has shipped, furthest first: ${packs.map(([sku, f]) => `${sku.toLowerCase()} ${f}xx`).join(', ')}.`
+    + (sel ? ` your order is ${sel.block}xx.` : '');
+  $('#chart-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(said)}">
     <line x1="${labelW}" y1="${axisY}" x2="${W - rightPad + 20}" y2="${axisY}" stroke="var(--rule)"/>
     ${ticks}${rows}${marker}</svg>`;
 }
@@ -119,7 +121,9 @@ function renderSpark(drops, sku) {
   path += ` H ${x(t1)}`;
 
   $('#spark-title').textContent = `${sku.toLowerCase()} over time`;
-  $('#spark-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(sku)} frontier over time">
+  const reached = series.slice(1).find((p) => p.frontier === f1).date;
+  const said = `${sku.toLowerCase()} went from ${f0}xx on ${series[0].date} to ${f1}xx on ${reached}. latest drop for any model: ${dates[dates.length - 1]}.`;
+  $('#spark-wrap').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(said)}">
     <line x1="${padL}" y1="${base}" x2="${W - padR + 40}" y2="${base}" stroke="var(--rule)"/>
     <path d="${path}" fill="none" stroke="var(--fg)" stroke-width="1.5"/>
     <text x="${x(t1) + 6}" y="${y(f1) + 4}" font-size="11" fill="var(--fg-1)">${esc(f1)}</text>
@@ -142,7 +146,7 @@ function renderEta(drops, sel) {
 
   if (r.kind === 'no-data') {
     $('#eta-headline').textContent = 'not enough data';
-    $('#eta-detail').textContent = `no shipping history for ${name} yet — check back after the next drop.`;
+    $('#eta-detail').textContent = `${name} has not moved past its first drop (${r.frontier}xx) yet, and one drop isn't enough to work out a pace — check back after the next one.`;
   } else if (r.kind === 'passed') {
     $('#eta-headline').textContent = 'shipped (or imminent)';
     $('#eta-detail').textContent = `the ${name} frontier (${r.frontier}xx) has passed your block ${sel.block}xx. if nothing has arrived, check your order status with ayn.`;
@@ -152,11 +156,13 @@ function renderEta(drops, sel) {
       `~${fmtDate(r.mid)} <span class="rel">${rel === 'today' ? 'any day now' : `${esc(rel)} away`}</span>` +
       `<span class="range">window: ${fmtDate(r.opt)} → ${fmtDate(r.cons)}</span>`;
     const mv = lastMove(drops, sel.sku);
+    const quiet = quietSince(drops, data.updated);
     const since = Math.floor((Date.now() - new Date(mv.date).getTime()) / DAY);
     $('#eta-detail').textContent =
       `${name} frontier: ${r.frontier}xx · you: ${sel.block}xx · ${r.remaining} blocks to go\n` +
       `rate: ~${r.rActive.toFixed(1)} blocks/day active · ~${r.rOverall.toFixed(1)} overall\n` +
-      `last ${name} drop: ${mv.date} (+${mv.gain}) · ${since < 1 ? 'today' : `${humanizeDays(since)} ago`}`;
+      `last ${name} drop: ${mv.date} (+${mv.gain}) · ${since < 1 ? 'today' : `${humanizeDays(since)} ago`}` +
+      (quiet ? `\nlast drop for any model: ${quiet} — this estimate moves back a day for each quiet day` : '');
     if (r.packMax >= sel.block) {
       caveat.textContent = `the pack leader (${r.packMax}xx) is already past your number — waiting on the ${name} sweep`;
       caveat.hidden = false;
@@ -186,8 +192,9 @@ function renderLog(drops, sel) {
     });
   }
   const pace = packPace(drops);
+  const quiet = quietSince(drops, data.updated);
   $('#pace-line').textContent = pace
-    ? `sweep pace, all models: ~${Math.round(pace.recent)} blocks/day lately · ~${Math.round(pace.overall)} long-run`
+    ? `sweep pace, all models: ~${Math.round(pace.recent)} blocks/day ${quiet ? `up to ${quiet}, nothing since` : 'lately'} · ~${Math.round(pace.overall)} long-run`
     : '';
   const head = ['date', 'model', 'order numbers', 'gain'].map((h) => `<th scope="col"><span class="sr-only">${h}</span></th>`);
   $('#log-wrap').innerHTML = `<table class="log" aria-label="latest drops"><thead><tr>${head.join('')}</tr></thead><tbody>${rows}</tbody></table>`;
